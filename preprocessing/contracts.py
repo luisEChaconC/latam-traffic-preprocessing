@@ -1,0 +1,241 @@
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal
+
+
+class MappingAction(StrEnum):
+    # How to handle a source class when preparing the final labels.
+    UNMAPPED = "unmapped"
+    MAP = "map"
+    EXCLUDE = "exclude"
+    IGNORE = "ignore"
+    REQUIRES_RELABEL = "requires_relabel"
+
+
+@dataclass(frozen=True)
+class DatasetSpec:
+    # Where a dataset is stored, its label format and its original classes.
+    dataset_id: str
+    root: str
+    images_dir: str
+    labels_dir: str
+    classes: dict[str, str]
+    annotation_format: str = "yolo_bbox"
+
+    def __post_init__(self) -> None:
+        if not self.dataset_id.strip():
+            raise ValueError("dataset_id must not be empty")
+        if self.images_dir == self.labels_dir:
+            raise ValueError("Image and label directories must differ")
+
+
+@dataclass(frozen=True)
+class SourceFile:
+    # An original file and the details needed to check whether it has changed.
+    dataset_id: str
+    path: str
+    kind: str
+    sha256: str | None
+    size_bytes: int | None
+    read_state: str
+
+
+@dataclass(frozen=True)
+class ImageRecord:
+    # An image's ID, location, size and links to its labels.
+    image_id: str
+    dataset_id: str
+    image_path: str
+    original_split: str | None
+    annotation_refs: tuple[str, ...]
+    association_state: str
+    width: int | None
+    height: int | None
+    decode_state: str
+    image_hash: str | None
+    perceptual_hash: str | None = None
+
+
+@dataclass(frozen=True)
+class AnnotationObservation:
+    # What was found in a label file, without assuming the labels are complete.
+    image_id: str | None
+    source_ref: str
+    declared_format: str | None
+    parse_state: str
+    label_state: str
+    record_count: int | None
+
+
+@dataclass(frozen=True)
+class Annotation:
+    # One box in image pixels, with its original class and any assigned final class.
+    annotation_id: str
+    image_id: str
+    source_ref: str
+    raw_class_id: str | None
+    raw_class_name: str | None
+    bbox_xyxy: tuple[float, float, float, float]
+    target_class: str | None = None
+    mapping_action: MappingAction = MappingAction.UNMAPPED
+
+
+@dataclass(frozen=True)
+class Issue:
+    # A problem found in a file, image or label, with enough detail to review it.
+    issue_id: str
+    stage: str
+    code: str
+    severity: str
+    source_ref: str
+    message: str
+    image_id: str | None = None
+    annotation_id: str | None = None
+    source_text: str | None = None
+
+
+def issue(
+    stage: str,
+    code: str,
+    source_ref: str,
+    message: str,
+    *,
+    image_id: str | None = None,
+    annotation_id: str | None = None,
+    source_text: str | None = None,
+    severity: str = "error",
+) -> Issue:
+    # Create a problem record with a repeatable ID and a link to its source.
+    raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class FormattingChange:
+    # The text before and after a formatting change, with its original line number.
+    source_ref: str
+    line_number: int
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class ClassRule:
+    # How one original class should be mapped or handled, and why.
+    dataset_id: str
+    raw_class_key: str
+    action: MappingAction
+    target_class: str | None
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.action, MappingAction) or self.action == MappingAction.UNMAPPED:
+            raise ValueError("Rules need an explicit mapping action")
+        if (self.action == MappingAction.MAP) != bool(self.target_class):
+            raise ValueError("Only map rules must specify a target class")
+        if not self.reason.strip():
+            raise ValueError("Rules require a reason")
+
+
+@dataclass
+class SourceInventory:
+    # The files, images and problems found when checking the source folders.
+    files: list[SourceFile]
+    images: list[ImageRecord]
+    issues: list[Issue]
+
+
+@dataclass
+class CanonicalResult:
+    # Labels in the common box format, plus file checks and any problems found.
+    annotations: list[Annotation]
+    observations: list[AnnotationObservation]
+    issues: list[Issue]
+    formatting_changes: list[FormattingChange]
+
+
+@dataclass(frozen=True)
+class DuplicateCandidate:
+    # Two images that may be copies or look nearly the same.
+    left_image_id: str
+    right_image_id: str
+    method: Literal["sha256", "phash"]
+    distance: int | None
+    run_id: str
+
+
+@dataclass(frozen=True)
+class DuplicateDecision:
+    # Whether images are duplicates, which one to keep and any label differences.
+    decision_id: str
+    image_ids: tuple[str, ...]
+    relationship: Literal["exact_duplicate", "near_duplicate", "distinct", "unresolved"]
+    representative_id: str | None
+    label_conflict: bool
+    reason: str
+    evidence_ref: str
+
+
+@dataclass(frozen=True)
+class ReviewItem:
+    # A case that needs someone to review it before a change is made.
+    review_id: str
+    kind: str
+    image_ids: tuple[str, ...]
+    annotation_ids: tuple[str, ...]
+    subject_ref: str
+    base_artifact_ref: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ReviewDecision:
+    # A reviewer's decision about a case and the data version they checked.
+    decision_id: str
+    review_id: str
+    base_artifact_ref: str
+    outcome: Literal["accept", "reject", "edit", "defer"]
+    actor: str
+    payload_ref: str | None
+    reason: str
+
+
+@dataclass(frozen=True)
+class AnnotationChange:
+    # Labels to add, remove, replace or merge, tied to the version being changed.
+    change_id: str
+    image_id: str
+    base_annotations_ref: str
+    parent_annotation_ids: tuple[str, ...]
+    replacement_annotations: tuple[Annotation, ...]
+    rule_id: str | None
+    decision_ref: str
+
+
+@dataclass(frozen=True)
+class ImageDecision:
+    # Whether to keep an image, leave it out or put it on hold, and why.
+    image_id: str
+    action: Literal["retain", "exclude", "hold"]
+    reason: str
+    decision_ref: str
+
+
+@dataclass(frozen=True)
+class ImageAssessment:
+    # Whether labels are complete or no target objects exist, with supporting evidence.
+    image_id: str
+    base_annotations_ref: str
+    taxonomy_ref: str
+    assessment: Literal["verified_negative", "missing_annotation", "unknown", "complete_positive"]
+    evidence_ref: str
+    decision_ref: str
+
+
+@dataclass(frozen=True)
+class SceneAssignment:
+    # Which scene an image belongs to and whether that choice has been reviewed.
+    image_id: str
+    scene_id: str | None
+    method: str
+    evidence_ref: str
+    review_state: Literal["proposed", "reviewed", "unresolved"]
