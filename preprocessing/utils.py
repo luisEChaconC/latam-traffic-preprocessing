@@ -21,7 +21,7 @@ def stable_id(*parts: str | int) -> str:
     return digest
 
 
-def relative_path(value: str) -> str:
+def normalize_relative_path(value: str) -> str:
     # Check a relative path and write it consistently using forward slashes.
     raise NotImplementedError
 
