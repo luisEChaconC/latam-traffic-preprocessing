@@ -1,9 +1,24 @@
+import json, hashlib
 from pathlib import Path
 
 
 def stable_id(*parts: str | int) -> str:
     # Create an ID that stays the same whenever the same input values are used.
-    raise NotImplementedError
+    if not parts:
+        raise ValueError("Provide at least one value")
+
+    for value in parts:
+        if type(value) not in (int, str):
+            raise TypeError("Values must be integer or string")
+
+        if value == "":
+            raise ValueError("Values must not be empty")
+
+    json_parts = json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
+    encoded_parts = json_parts.encode("utf-8")
+    digest = hashlib.sha256(encoded_parts).hexdigest()
+
+    return digest
 
 
 def relative_path(value: str) -> str:
