@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
+from .utils import stable_id
+
 
 class MappingAction(StrEnum):
     # How to handle a source class when preparing the final labels.
@@ -106,7 +108,24 @@ def issue(
     severity: str = "error",
 ) -> Issue:
     # Create a problem record with a repeatable ID and a link to its source.
-    raise NotImplementedError
+    return Issue(
+        issue_id=stable_id(
+            "issue",
+            stage,
+            code,
+            source_ref,
+            image_id or "",
+            annotation_id or "",
+        ),
+        stage=stage,
+        code=code,
+        severity=severity,
+        source_ref=source_ref,
+        message=message,
+        image_id=image_id,
+        annotation_id=annotation_id,
+        source_text=source_text,
+    )
 
 
 @dataclass(frozen=True)
