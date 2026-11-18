@@ -11,34 +11,29 @@ def stable_id(*parts: str | int) -> str:
 
 
 def relative_path(value: str) -> str:
-    # Validate a relative POSIX path without parent traversal.
-    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
-        raise ValueError(f"Invalid source-relative path: {value!r}")
+    # Check a relative path and write it consistently using forward slashes.
+    if not value or "\x00" in value or "\\" in value:
+        raise ValueError(f"Invalid relative source path: {value!r}")
 
     path = PurePosixPath(value)
 
-    if (
-        path.is_absolute()
-        or PureWindowsPath(value).drive
-        or ".." in path.parts
-        or path == PurePosixPath(".")
-        or "#" in value
-    ):
-        raise ValueError(f"Unsafe source-relative path: {value!r}")
+    if path.is_absolute() or PureWindowsPath(value).drive or ".." in path.parts:
+        raise ValueError(f"Source path must be relative to root: {value!r}")
 
     return path.as_posix()
 
 
 def source_path(root: Path, relative: str) -> Path:
-    # Resolve a source path within the runtime root.
+    # Locate a file while keeping access inside the source folder, including linked files.
     base = root.resolve(strict=True)
+    candidate = base / relative_path(relative)
 
-    if not base.is_dir():
-        raise ValueError(f"Source root is not a directory: {root}")
+    try:
+        resolved = candidate.resolve()
+    except RuntimeError as exc:
+        raise ValueError(f"Cyclic source link: {relative!r}") from exc
 
-    path = (base / relative_path(relative)).resolve()
+    if not resolved.is_relative_to(base):
+        raise ValueError(f"Source path escapes root: {relative!r}")
 
-    if not path.is_relative_to(base):
-        raise ValueError(f"Source path escapes runtime root: {relative!r}")
-
-    return path
+    return resolved

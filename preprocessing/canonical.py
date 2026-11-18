@@ -65,9 +65,28 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
             )
 
         if not image.annotation_refs:
-            # This is observed image evidence, not a fabricated expected label path.
-            observation(image.image_path, "not_parsed", "missing")
-            finding("missing_annotation", image.image_path, "No annotation association supplied.")
+            # Manifest ambiguity/unsupported formats may have no candidate references.
+            # Use image evidence without inventing an associated label path.
+            if spec.annotation_format.strip().casefold() != "yolo_bbox":
+                observation(image.image_path, "unsupported", "unknown")
+                finding(
+                    "unsupported_format",
+                    image.image_path,
+                    f"Unsupported format: {spec.annotation_format!r}",
+                )
+            elif image.association_state.strip().casefold() == "ambiguous":
+                observation(image.image_path, "not_parsed", "unknown")
+                finding(
+                    "ambiguous_association",
+                    image.image_path,
+                    "Annotation association requires review.",
+                )
+            else:
+                observation(image.image_path, "not_parsed", "missing")
+                finding(
+                    "missing_annotation", image.image_path, "No annotation association supplied."
+                )
+
             continue
 
         ambiguous = (
