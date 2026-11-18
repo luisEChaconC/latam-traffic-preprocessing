@@ -1,6 +1,6 @@
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 def stable_id(*parts: str | int) -> str:
@@ -8,11 +8,29 @@ def stable_id(*parts: str | int) -> str:
     payload = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+
 def relative_path(value: str) -> str:
-    # Check a relative path and write it consistently using forward slashes.
-    raise NotImplementedError
+    """Validate a source-relative POSIX path without interpreting parent traversal."""
+    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
+        raise ValueError(f"Invalid source-relative path: {value!r}")
+    path = PurePosixPath(value)
+    if (
+        path.is_absolute()
+        or PureWindowsPath(value).drive
+        or ".." in path.parts
+        or path == PurePosixPath(".")
+        or "#" in value
+    ):
+        raise ValueError(f"Unsafe source-relative path: {value!r}")
+    return path.as_posix()
 
 
 def source_path(root: Path, relative: str) -> Path:
-    # Locate a file while keeping access inside the source folder, including linked files.
-    raise NotImplementedError
+    """Resolve a source path, rejecting links that escape an existing runtime root."""
+    base = root.resolve(strict=True)
+    if not base.is_dir():
+        raise ValueError(f"Source root is not a directory: {root}")
+    path = (base / relative_path(relative)).resolve()
+    if not path.is_relative_to(base):
+        raise ValueError(f"Source path escapes runtime root: {relative!r}")
+    return path
