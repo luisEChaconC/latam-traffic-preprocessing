@@ -1,5 +1,6 @@
 import math
 import re
+import stat
 from collections import Counter
 from pathlib import Path
 
@@ -76,11 +77,6 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
         )
 
         for ref in image.annotation_refs:
-            if ambiguous:
-                observation(ref, "not_parsed", "unknown")
-                finding("ambiguous_association", ref, "Annotation association requires review.")
-                continue
-
             if spec.annotation_format.strip().casefold() != "yolo_bbox":
                 observation(ref, "unsupported", "unknown")
                 finding(
@@ -88,7 +84,15 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
                 )
                 continue
 
+            if ambiguous:
+                observation(ref, "not_parsed", "unknown")
+                finding("ambiguous_association", ref, "Annotation association requires review.")
+                continue
+
             try:
+                if not stat.S_ISREG(paths[ref].stat().st_mode):
+                    raise OSError(f"Annotation is not a regular file: {ref!r}")
+
                 # Preserve physical line boundaries and original text apart from line terminators.
                 with paths[ref].open(encoding="utf-8", newline="") as stream:
                     lines = stream.readlines()
