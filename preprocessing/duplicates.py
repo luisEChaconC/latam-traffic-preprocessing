@@ -39,7 +39,8 @@ def find_candidates(
         if not isinstance(image.dataset_id, str) or not image.dataset_id.strip():
             raise ValueError(f"Missing dataset ID for {image.image_id!r}")
 
-        relative_path(image.image_path)
+        if relative_path(image.image_path) == ".":
+            raise ValueError(f"Invalid image file reference: {image.image_path!r}")
 
     ordered = sorted(images, key=lambda image: image.image_id)
     groups: dict[str, list[str]] = defaultdict(list)

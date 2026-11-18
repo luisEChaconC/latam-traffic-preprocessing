@@ -36,7 +36,7 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
         ids.add(image.image_id)
 
         for ref in image.annotation_refs:
-            if relative_path(ref) != ref:
+            if relative_path(ref) != ref or ref == "." or "#" in ref:
                 raise ValueError(f"Annotation reference must be normalized: {ref!r}")
 
             paths[ref] = source_path(base, ref)

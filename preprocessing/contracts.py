@@ -156,6 +156,13 @@ class ClassRule:
 
 
 @dataclass
+class FileInventory:
+    # Source files and file-level issues before image discovery and association.
+    files: list[SourceFile]
+    issues: list[Issue]
+
+
+@dataclass
 class SourceInventory:
     # The files, images and problems found when checking the source folders.
     files: list[SourceFile]

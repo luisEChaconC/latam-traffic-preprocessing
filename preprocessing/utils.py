@@ -17,13 +17,7 @@ def relative_path(value: str) -> str:
 
     path = PurePosixPath(value)
 
-    if (
-        path.is_absolute()
-        or PureWindowsPath(value).drive
-        or ".." in path.parts
-        or path == PurePosixPath(".")
-        or "#" in value
-    ):
+    if path.is_absolute() or PureWindowsPath(value).drive or ".." in path.parts:
         raise ValueError(f"Unsafe source-relative path: {value!r}")
 
     return path.as_posix()
@@ -36,7 +30,10 @@ def source_path(root: Path, relative: str) -> Path:
     if not base.is_dir():
         raise ValueError(f"Source root is not a directory: {root}")
 
-    path = (base / relative_path(relative)).resolve()
+    try:
+        path = (base / relative_path(relative)).resolve()
+    except RuntimeError as exc:
+        raise ValueError(f"Cyclic source link: {relative!r}") from exc
 
     if not path.is_relative_to(base):
         raise ValueError(f"Source path escapes runtime root: {relative!r}")
