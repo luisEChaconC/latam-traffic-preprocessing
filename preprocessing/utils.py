@@ -10,7 +10,7 @@ def stable_id(*parts: str | int) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def relative_path(value: str) -> str:
+def normalize_relative_path(value: str) -> str:
     # Check a relative path and write it consistently using forward slashes.
     if not value or "\x00" in value or "\\" in value:
         raise ValueError(f"Invalid relative source path: {value!r}")
@@ -23,10 +23,13 @@ def relative_path(value: str) -> str:
     return path.as_posix()
 
 
+relative_path = normalize_relative_path
+
+
 def source_path(root: Path, relative: str) -> Path:
     # Locate a file while keeping access inside the source folder, including linked files.
     base = root.resolve(strict=True)
-    candidate = base / relative_path(relative)
+    candidate = base / normalize_relative_path(relative)
 
     try:
         resolved = candidate.resolve()
