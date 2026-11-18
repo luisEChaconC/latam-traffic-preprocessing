@@ -1,5 +1,3 @@
-# Read source YOLO boxes without mapping or repairs.
-
 import math
 import re
 import stat
@@ -21,24 +19,33 @@ from .utils import relative_path, source_path, stable_id
 def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -> CanonicalResult:
     # Read associated labels in order, preserving uncertain counts and source evidence.
     base = root.resolve(strict=True)
+
     if not base.is_dir():
         raise ValueError(f"Source root is not a directory: {root}")
+
     if not spec.annotation_format.strip():
         raise ValueError("Annotation format must not be empty")
+
     paths: dict[str, Path] = {}
     owners: Counter[Path] = Counter()
     ids: set[str] = set()
+
     for image in images:
         if image.dataset_id != spec.dataset_id or image.image_id in ids:
             raise ValueError(f"Invalid or duplicate image identity: {image.image_id!r}")
+
         ids.add(image.image_id)
+
         for ref in image.annotation_refs:
             if relative_path(ref) != ref:
                 raise ValueError(f"Annotation reference must be normalized: {ref!r}")
+
             paths[ref] = source_path(base, ref)
+
         owners.update({paths[ref] for ref in image.annotation_refs})
 
     result = CanonicalResult([], [], [], [])
+
     for image in images:
 
         def finding(code: str, ref: str, message: str, image: ImageRecord = image) -> None:
@@ -79,12 +86,15 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
                 finding(
                     "missing_annotation", image.image_path, "No annotation association supplied."
                 )
+
             continue
+
         ambiguous = (
             image.association_state.strip().casefold() == "ambiguous"
             or len(image.annotation_refs) != 1
             or any(owners[paths[ref]] > 1 for ref in image.annotation_refs)
         )
+
         for ref in image.annotation_refs:
             if spec.annotation_format.strip().casefold() != "yolo_bbox":
                 observation(ref, "unsupported", "unknown")
@@ -92,13 +102,16 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
                     "unsupported_format", ref, f"Unsupported format: {spec.annotation_format!r}"
                 )
                 continue
+
             if ambiguous:
                 observation(ref, "not_parsed", "unknown")
                 finding("ambiguous_association", ref, "Annotation association requires review.")
                 continue
+
             try:
                 if not stat.S_ISREG(paths[ref].stat().st_mode):
                     raise OSError(f"Annotation is not a regular file: {ref!r}")
+
                 # Preserve physical line boundaries and original text apart from line terminators.
                 with paths[ref].open(encoding="utf-8", newline="") as stream:
                     lines = stream.readlines()
@@ -110,7 +123,9 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
                 observation(ref, "invalid", "unknown")
                 finding("unreadable_annotation", ref, f"Cannot read associated label: {exc}")
                 continue
+
             _read_yolo(spec, image, ref, lines, result)
+
     return result
 
 
@@ -124,15 +139,19 @@ def _read_yolo(
     dimensions_known = all(type(size) is int and size > 0 for size in (image.width, image.height))
     incomplete = False
     nonblank = 0
+
     for number, physical_line in enumerate(lines, 1):
         before = physical_line.rstrip("\r\n")
         fields = before.split()
         normalized = " ".join(fields)
+
         # Empty lines are removed; even an already empty line records that removal.
         if not fields or normalized != before:
             result.formatting_changes.append(FormattingChange(ref, number, before, normalized))
+
         if not fields:
             continue
+
         nonblank += 1
         line_ref = f"{ref}#line={number}"
         annotation_id = stable_id(spec.dataset_id, ref, number)
@@ -160,18 +179,21 @@ def _read_yolo(
             incomplete = True
             finding("invalid_yolo_record", "Expected a nonnegative integer class and four numbers.")
             continue
+
         try:
             cx, cy, width, height = map(float, fields[1:])
         except ValueError:
             incomplete = True
             finding("invalid_yolo_record", "Box coordinates are not parseable numbers.")
             continue
+
         if not dimensions_known:
             incomplete = True
             finding(
                 "missing_dimensions", "YOLO conversion requires positive integer image dimensions."
             )
             continue
+
         x1, y1, x2, y2 = (
             (cx - width / 2) * image.width,
             (cy - height / 2) * image.height,
@@ -184,6 +206,7 @@ def _read_yolo(
                 annotation_id, image.image_id, line_ref, fields[0], spec.classes.get(fields[0]), box
             )
         )
+
         if not (
             all(math.isfinite(v) for v in (cx, cy, width, height, *box))
             and 0 <= cx <= 1
@@ -198,6 +221,7 @@ def _read_yolo(
             finding(
                 "invalid_geometry", "Box violates finite, positive-extent or image-boundary rules."
             )
+
     result.observations.append(
         AnnotationObservation(
             image.image_id,
