@@ -1,4 +1,71 @@
+import struct
+from dataclasses import replace
+from pathlib import Path
+
 from .contracts import CanonicalResult, DatasetSpec, Issue, SourceInventory, issue
+from .utils import source_path
+
+
+def inspect_images(root: Path, inventory: SourceInventory) -> SourceInventory:
+    # Decode unchecked images without changing source files or the input manifest.
+    base = root.resolve(strict=True)
+
+    if not base.is_dir():
+        raise NotADirectoryError(base)
+
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise ImportError(
+            "inspect_images requires Pillow; install the package dependencies"
+        ) from exc
+
+    result = SourceInventory(files=list(inventory.files), images=[], issues=list(inventory.issues))
+
+    for record in inventory.images:
+        if record.decode_state != "not_checked":
+            result.images.append(record)
+            continue
+
+        try:
+            path = source_path(base, record.image_path).resolve(strict=True)
+
+            with Image.open(path) as image:
+                width, height = image.size
+
+                if image.format == "TIFF":
+                    # Pillow may expose oriented TIFF sizes; use the stored width/height tags.
+                    tags = image.getexif()
+                    width, height = tags[256], tags[257]
+
+                image.load()
+        except (
+            OSError,
+            ValueError,
+            SyntaxError,
+            struct.error,
+            Image.DecompressionBombError,
+        ) as exc:
+            result.images.append(
+                replace(record, width=None, height=None, decode_state="unreadable")
+            )
+            result.issues.append(
+                issue(
+                    stage="image_inspection",
+                    code="unreadable_image",
+                    source_ref=record.image_path,
+                    message=(
+                        f"Cannot decode image {record.image_path!r}: {type(exc).__name__}: {exc}"
+                    ),
+                    image_id=record.image_id,
+                )
+            )
+        else:
+            result.images.append(
+                replace(record, width=width, height=height, decode_state="readable")
+            )
+
+    return result
 
 
 def inspect_sources(
