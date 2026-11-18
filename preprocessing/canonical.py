@@ -1,7 +1,8 @@
-"""Read source YOLO boxes without mapping, repairing or approving annotations."""
+# Read source YOLO boxes without mapping or repairs.
 
 import math
 import re
+import stat
 from collections import Counter
 from pathlib import Path
 
@@ -18,12 +19,7 @@ from .utils import relative_path, source_path, stable_id
 
 
 def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -> CanonicalResult:
-    """Read in image/reference/line order; uncertain object counts remain unknown.
-
-    An association is unusable if marked ambiguous, has multiple references, or
-    shares a resolved file with another image. No label discovery is performed.
-    Unsafe references/configuration abort before any labels are read.
-    """
+    # Read associated labels in order, preserving uncertain counts and source evidence.
     base = root.resolve(strict=True)
     if not base.is_dir():
         raise ValueError(f"Source root is not a directory: {root}")
@@ -62,9 +58,27 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
             )
 
         if not image.annotation_refs:
-            # This is observed image evidence, not a fabricated expected label path.
-            observation(image.image_path, "not_parsed", "missing")
-            finding("missing_annotation", image.image_path, "No annotation association supplied.")
+            # Manifest ambiguity/unsupported formats may have no candidate references.
+            # Use image evidence without inventing an associated label path.
+            if spec.annotation_format.strip().casefold() != "yolo_bbox":
+                observation(image.image_path, "unsupported", "unknown")
+                finding(
+                    "unsupported_format",
+                    image.image_path,
+                    f"Unsupported format: {spec.annotation_format!r}",
+                )
+            elif image.association_state.strip().casefold() == "ambiguous":
+                observation(image.image_path, "not_parsed", "unknown")
+                finding(
+                    "ambiguous_association",
+                    image.image_path,
+                    "Annotation association requires review.",
+                )
+            else:
+                observation(image.image_path, "not_parsed", "missing")
+                finding(
+                    "missing_annotation", image.image_path, "No annotation association supplied."
+                )
             continue
         ambiguous = (
             image.association_state.strip().casefold() == "ambiguous"
@@ -72,17 +86,19 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
             or any(owners[paths[ref]] > 1 for ref in image.annotation_refs)
         )
         for ref in image.annotation_refs:
-            if ambiguous:
-                observation(ref, "not_parsed", "unknown")
-                finding("ambiguous_association", ref, "Annotation association requires review.")
-                continue
             if spec.annotation_format.strip().casefold() != "yolo_bbox":
                 observation(ref, "unsupported", "unknown")
                 finding(
                     "unsupported_format", ref, f"Unsupported format: {spec.annotation_format!r}"
                 )
                 continue
+            if ambiguous:
+                observation(ref, "not_parsed", "unknown")
+                finding("ambiguous_association", ref, "Annotation association requires review.")
+                continue
             try:
+                if not stat.S_ISREG(paths[ref].stat().st_mode):
+                    raise OSError(f"Annotation is not a regular file: {ref!r}")
                 # Preserve physical line boundaries and original text apart from line terminators.
                 with paths[ref].open(encoding="utf-8", newline="") as stream:
                     lines = stream.readlines()
