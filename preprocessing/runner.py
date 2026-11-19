@@ -10,7 +10,7 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import asdict
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
 
 from tqdm import tqdm
@@ -110,9 +110,23 @@ def source_snapshot(root, datasets):
 def _code_snapshot():
     package = Path(__file__).parent
 
-    return {path.name: _file_hash(path) for path in sorted(package.glob("*.py"))} | {
-        "pyproject.toml": _file_hash(package.parent / "pyproject.toml")
-    }
+    snapshot = {path.name: _file_hash(path) for path in sorted(package.glob("*.py"))}
+    project = package.parent / "pyproject.toml"
+
+    if project.is_file():
+        snapshot["pyproject.toml"] = _file_hash(project)
+    else:
+        installed = distribution("latam-traffic-preprocessing")
+
+        for name in ("METADATA", "entry_points.txt"):
+            content = installed.read_text(name)
+
+            if content is None:
+                raise ValueError(f"Installed package metadata is missing: {name}")
+
+            snapshot[name] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    return snapshot
 
 
 @contextmanager
