@@ -6,10 +6,9 @@ import yaml
 
 from .contracts import Annotation, ClassRule, DatasetSpec, Issue, MappingAction, issue
 
-
 def load_taxonomy(path: Path) -> dict[int, str]:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-
+    
     if not isinstance(data, Mapping) or data.get("version") != 1:
         raise ValueError("Taxonomy file must be a version 1 YAML mapping")
 
@@ -32,7 +31,6 @@ def load_taxonomy(path: Path) -> dict[int, str]:
 
     return taxonomy
 
-
 def load_rules(
     path: Path, datasets: list[DatasetSpec], taxonomy: dict[int, str]
 ) -> list[ClassRule]:
@@ -53,7 +51,9 @@ def load_rules(
     unknown_datasets = set(configured_datasets) - set(datasets_by_id)
 
     if unknown_datasets:
-        raise ValueError(f"Mapping references unknown datasets: {sorted(unknown_datasets)}")
+        raise ValueError(
+            f"Mapping references unknown datasets: {sorted(unknown_datasets)}"
+        )
 
     taxonomy_names = set(taxonomy.values())
     rules: list[ClassRule] = []
@@ -73,13 +73,19 @@ def load_rules(
             raw_class_key = str(class_id)
 
             if raw_class_key not in spec.classes:
-                raise ValueError(f"Unknown class ID {raw_class_key!r} in dataset {dataset_id!r}")
+                raise ValueError(
+                    f"Unknown class ID {raw_class_key!r} in dataset {dataset_id!r}"
+                )
             if raw_class_key in seen_class_ids:
-                raise ValueError(f"Duplicate class ID {raw_class_key!r} in dataset {dataset_id!r}")
+                raise ValueError(
+                    f"Duplicate class ID {raw_class_key!r} in dataset {dataset_id!r}"
+                )
             seen_class_ids.add(raw_class_key)
 
             if not isinstance(rule_data, Mapping):
-                raise ValueError(f"Class {raw_class_key!r} in {dataset_id!r} must define a mapping")
+                raise ValueError(
+                    f"Class {raw_class_key!r} in {dataset_id!r} must define a mapping"
+                )
 
             original_name = rule_data.get("original_name")
             if original_name != spec.classes[raw_class_key]:
@@ -91,7 +97,8 @@ def load_rules(
             action_value = rule_data.get("action")
             if not isinstance(action_value, str):
                 raise ValueError(
-                    f"Missing or invalid action for {dataset_id!r}, class {raw_class_key!r}"
+                    f"Missing or invalid action for {dataset_id!r}, "
+                    f"class {raw_class_key!r}"
                 )
 
             try:
@@ -111,9 +118,13 @@ def load_rules(
                     f"class {raw_class_key!r}"
                 )
             if not isinstance(reason, str) or not reason.strip():
-                raise ValueError(f"Missing reason for {dataset_id!r}, class {raw_class_key!r}")
+                raise ValueError(
+                    f"Missing reason for {dataset_id!r}, class {raw_class_key!r}"
+                )
             if action == MappingAction.MAP and target_class not in taxonomy_names:
-                raise ValueError(f"Unknown target class {target_class!r} in dataset {dataset_id!r}")
+                raise ValueError(
+                    f"Unknown target class {target_class!r} in dataset {dataset_id!r}"
+                )
             if action != MappingAction.MAP and target_class is not None:
                 raise ValueError(
                     f"Only 'map' rules may specify target_class "
@@ -132,9 +143,13 @@ def load_rules(
 
         missing = set(spec.classes) - seen_class_ids
         if missing:
-            raise ValueError(f"Dataset {dataset_id!r} has classes without rules: {sorted(missing)}")
+            raise ValueError(
+                f"Dataset {dataset_id!r} has classes without rules: {sorted(missing)}"
+            )
 
     return rules
+
+    
 
 
 def apply_mapping(
@@ -151,11 +166,13 @@ def apply_mapping(
             continue
         if rule.raw_class_key in rules_by_class:
             raise ValueError(
-                f"Duplicate rule for class {rule.raw_class_key!r} in dataset {spec.dataset_id!r}"
+                f"Duplicate rule for class {rule.raw_class_key!r} "
+                f"in dataset {spec.dataset_id!r}"
             )
         if rule.raw_class_key not in spec.classes:
             raise ValueError(
-                f"Unknown class ID {rule.raw_class_key!r} in dataset {spec.dataset_id!r}"
+                f"Unknown class ID {rule.raw_class_key!r} "
+                f"in dataset {spec.dataset_id!r}"
             )
         if rule.action == MappingAction.MAP and rule.target_class not in taxonomy.values():
             raise ValueError(f"Unknown target class {rule.target_class!r}")
@@ -192,10 +209,15 @@ def apply_mapping(
                     stage="mapping",
                     code="unmapped_class",
                     source_ref=annotation.source_ref,
-                    message=(f"No class mapping for {class_key!r} in dataset {spec.dataset_id!r}."),
+                    message=(
+                        f"No class mapping for {class_key!r} "
+                        f"in dataset {spec.dataset_id!r}."
+                    ),
                     image_id=annotation.image_id,
                     annotation_id=annotation.annotation_id,
-                    source_text=(class_key if class_key is not None else annotation.raw_class_name),
+                    source_text=(
+                     class_key if class_key is not None else annotation.raw_class_name
+                    ),
                 )
             )
             continue
@@ -203,7 +225,9 @@ def apply_mapping(
         mapped.append(
             replace(
                 annotation,
-                target_class=(rule.target_class if rule.action == MappingAction.MAP else None),
+                target_class=(
+                    rule.target_class if rule.action == MappingAction.MAP else None
+                ),
                 mapping_action=rule.action,
             )
         )
