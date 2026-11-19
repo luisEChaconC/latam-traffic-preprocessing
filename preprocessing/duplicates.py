@@ -1,8 +1,9 @@
 import hashlib
 import json
 import re
+import struct
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from .contracts import (
@@ -16,15 +17,20 @@ from .contracts import (
     ReviewItem,
     issue,
 )
-from .utils import relative_path, stable_id
+from .utils import relative_path, source_path, stable_id
 
 _IMPLEMENTATION = "exact-duplicates-v1"
 
 
 def find_candidates(
-    root: Path, images: list[ImageRecord], max_phash_distance: int
+    root: Path,
+    images: list[ImageRecord],
+    max_phash_distance: int,
+    *,
+    include_phash: bool = False,
+    max_candidates: int = 2_000_000,
 ) -> tuple[list[DuplicateCandidate], list[Issue]]:
-    # Find exact pairs from recorded hashes; pHash is deferred.
+    # Reuse byte hashes; optionally compare hashes produced under the fixed pHash profile.
     seen: set[str] = set()
 
     for image in images:
@@ -98,7 +104,163 @@ def find_candidates(
     ]
     candidates.sort(key=lambda candidate: (candidate.left_image_id, candidate.right_image_id))
 
+    if include_phash:
+        perceptual, findings = _phash_candidates(images, max_phash_distance, max_candidates)
+        candidates.extend(perceptual)
+        issues.extend(findings)
+
     return candidates, issues
+
+
+def phash_profile() -> dict:
+    # Bind the fixed operational profile to installed dependency versions.
+    from importlib.metadata import version
+
+    return {
+        "algorithm": "ImageHash.phash",
+        "ImageHash": version("ImageHash"),
+        "Pillow": version("Pillow"),
+        "numpy": version("numpy"),
+        "scipy": version("scipy"),
+        "hash_size": 8,
+        "bits": 64,
+        "highfreq_factor": 4,
+        "orientation": "Pillow load, no explicit EXIF transpose",
+        "frame": "first",
+        "pixels": "RGB over white for alpha, then library grayscale and Lanczos 32x32",
+        "distance": "Hamming",
+        "search": "exact multi-index, radius+1 disjoint blocks",
+        "exact_pair_overlap": "retain both method-specific records",
+    }
+
+
+def compute_perceptual_hashes(
+    root: Path, images: list[ImageRecord]
+) -> tuple[list[ImageRecord], list[Issue]]:
+    # Always compute fresh hashes; an unversioned precomputed string is not trusted.
+    import imagehash
+    from PIL import Image
+
+    result = []
+    findings = []
+
+    for image in images:
+        if image.decode_state == "unreadable":
+            result.append(replace(image, perceptual_hash=None))
+            continue
+
+        try:
+            with Image.open(source_path(root, image.image_path)) as pixels:
+                pixels.load()
+
+                if "A" in pixels.getbands() or "transparency" in pixels.info:
+                    rgba = pixels.convert("RGBA")
+                    prepared = Image.new("RGB", rgba.size, "white")
+                    prepared.paste(rgba, mask=rgba.getchannel("A"))
+                else:
+                    prepared = pixels.convert("RGB")
+
+                digest = str(imagehash.phash(prepared, hash_size=8, highfreq_factor=4))
+
+            result.append(replace(image, perceptual_hash=digest))
+        except (
+            OSError,
+            ValueError,
+            SyntaxError,
+            struct.error,
+            Image.DecompressionBombError,
+        ) as exc:
+            result.append(replace(image, perceptual_hash=None))
+            findings.append(
+                issue(
+                    "perceptual_duplicates",
+                    "unreadable_phash",
+                    image.image_path,
+                    f"Cannot compute pHash: {exc}",
+                    image_id=image.image_id,
+                )
+            )
+
+    return result, findings
+
+
+def _phash_candidates(images, radius, maximum):
+    if type(radius) is not int or not 0 <= radius <= 64:
+        raise ValueError("pHash distance must be an integer between 0 and 64")
+    if type(maximum) is not int or maximum < 1:
+        raise ValueError("Candidate limit must be a positive integer")
+
+    profile = phash_profile()
+    run_id = stable_id(
+        "phash-v1",
+        json.dumps(
+            {
+                "profile": profile,
+                "threshold": radius,
+                "images": [
+                    (image.image_id, image.image_hash, image.perceptual_hash)
+                    for image in sorted(images, key=lambda row: row.image_id)
+                ],
+            },
+            sort_keys=True,
+        ),
+    )
+    findings = []
+    candidates = []
+    values = []
+    blocks = min(radius + 1, 64)
+    indexes = [defaultdict(list) for _ in range(blocks)]
+
+    for image in sorted(images, key=lambda row: row.image_id):
+        if not isinstance(image.perceptual_hash, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{16}", image.perceptual_hash
+        ):
+            findings.append(
+                issue(
+                    "perceptual_duplicates",
+                    "missing_or_invalid_phash",
+                    image.image_path,
+                    "No compatible 64-bit pHash; excluded from perceptual comparison.",
+                    image_id=image.image_id,
+                    severity="warning",
+                )
+            )
+            continue
+
+        value = int(image.perceptual_hash, 16)
+        keys = []
+        possible = set()
+
+        for block in range(blocks):
+            start, end = block * 64 // blocks, (block + 1) * 64 // blocks
+            key = (value >> start) & ((1 << (end - start)) - 1)
+            keys.append(key)
+            possible.update(indexes[block][key])
+
+        # At radius 64 all pairs qualify, even those differing in every bit.
+        if radius == 64:
+            possible = range(len(values))
+
+        for previous in sorted(possible):
+            other, bits = values[previous]
+            distance = (value ^ bits).bit_count()
+
+            if distance <= radius:
+                if len(candidates) >= maximum:
+                    raise ValueError("pHash candidate limit exceeded; no complete audit published")
+
+                candidates.append(
+                    DuplicateCandidate(other, image.image_id, "phash", distance, run_id)
+                )
+
+        for block, key in enumerate(keys):
+            indexes[block][key].append(len(values))
+
+        values.append((image.image_id, value))
+
+    candidates.sort(key=lambda row: (row.left_image_id, row.right_image_id))
+
+    return candidates, findings
 
 
 def resolve_candidates(
