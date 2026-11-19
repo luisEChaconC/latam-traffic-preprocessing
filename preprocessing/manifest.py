@@ -18,13 +18,22 @@ _SPLITS = {
 }
 
 
-def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInventory:
+def build_manifest(
+    spec: DatasetSpec,
+    inventory: FileInventory,
+    *,
+    layouts: list[tuple[str, str]] | None = None,
+    annotation_file: str | None = None,
+) -> SourceInventory:
     # Build image identities, original splits and YOLO associations
     dataset = PurePosixPath(relative_path(spec.root))
-    images_dir = dataset / relative_path(spec.images_dir)
-    labels_dir = dataset / relative_path(spec.labels_dir)
+    layout_paths = [
+        (dataset / relative_path(images), dataset / relative_path(labels))
+        for images, labels in (layouts or [(spec.images_dir, spec.labels_dir)])
+    ]
+    images_dir, labels_dir = layout_paths[0]
 
-    if images_dir == labels_dir:
+    if any(images == labels for images, labels in layout_paths):
         raise ValueError("Image and label directories must be different")
     if not spec.annotation_format.strip():
         raise ValueError("annotation_format must not be empty")
@@ -48,13 +57,14 @@ def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInvento
 
         is_image = (
             record.kind == "file"
-            and path.is_relative_to(images_dir)
+            and any(path.is_relative_to(images) for images, _ in layout_paths)
             and path.suffix.lower() in _IMAGE_EXTENSIONS
         )
-        is_label = (
-            record.kind == "file"
-            and path.is_relative_to(labels_dir)
+        is_label = record.kind == "file" and (
+            any(path.is_relative_to(labels) for _, labels in layout_paths)
             and path.suffix.lower() in _ANNOTATION_EXTENSIONS
+            or annotation_file is not None
+            and path == dataset / annotation_file
         )
         kind = "image" if is_image else "annotation" if is_label else "metadata"
         result.files.append(replace(record, kind=kind))
@@ -98,7 +108,38 @@ def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInvento
             )
         )
 
-    _associate(result, spec, image_paths, label_paths, images_dir, labels_dir)
+    if spec.annotation_format.strip().casefold() == "mio_tcd_csv":
+        if not annotation_file:
+            raise ValueError("MIO-TCD requires an explicit ground-truth CSV reference")
+
+        ref = (dataset / relative_path(annotation_file)).as_posix()
+        result.images = [
+            replace(
+                image,
+                annotation_refs=(ref,) if image.original_split == "train" else (),
+                association_state="associated" if image.original_split == "train" else "missing",
+            )
+            for image in result.images
+        ]
+    else:
+        for images_dir, labels_dir in layout_paths:
+            subset = SourceInventory(
+                [],
+                [
+                    image
+                    for image in result.images
+                    if image_paths[image.image_path].is_relative_to(images_dir)
+                ],
+                [],
+            )
+            paths = {image.image_path: image_paths[image.image_path] for image in subset.images}
+            labels = {
+                ref: path for ref, path in label_paths.items() if path.is_relative_to(labels_dir)
+            }
+            _associate(subset, spec, paths, labels, images_dir, labels_dir)
+            replacements = {image.image_id: image for image in subset.images}
+            result.images = [replacements.get(image.image_id, image) for image in result.images]
+            result.issues.extend(subset.issues)
     result.issues.sort(key=lambda finding: (finding.source_ref, finding.code, finding.issue_id))
 
     return result
