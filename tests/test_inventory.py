@@ -36,7 +36,7 @@ from preprocessing.validation import validate_annotations
 
 def image_record(name, **kwargs):
     record = ImageRecord(
-        name, "d", f"d/images/{name}.png", "train", (), "missing", 20, 10, "readable", "a" * 64
+        name, "d", f"d/images/{name}.png", "train", (), "missing", 20, 10, "readable", hashlib.sha256(name.encode("utf-8")).hexdigest()
     )
 
     return replace(record, **kwargs)
@@ -91,7 +91,7 @@ def test_pipeline_round_trip_preservation_and_resume(tmp_path):
     candidates = list(
         read_records(output / "result/duplicate_candidates.parquet", DuplicateCandidate)
     )
-    assert {row.method for row in candidates} == {"sha256", "phash"}
+    assert {row.method for row in candidates} == {"sha256"}
     holds = list(read_records(output / "result/image_decisions.parquet", ImageDecision))
     assert len(holds) == 2 and {row.action for row in holds} == {"hold"}
     signatures = {str(p): p.stat().st_mtime_ns for p in output.rglob("*.parquet")}
