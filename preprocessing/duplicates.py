@@ -109,7 +109,12 @@ def find_candidates(
     candidates.sort(key=lambda candidate: (candidate.left_image_id, candidate.right_image_id))
 
     if max_phash_distance is not None:
-        perceptual, findings = _phash_candidates(images, max_phash_distance, max_candidates)
+        perceptual, findings = _phash_candidates(
+            images,
+            max_phash_distance,
+            max_candidates,
+            {image_id: digest for digest, members in groups.items() for image_id in members},
+        )
         candidates.extend(perceptual)
         issues.extend(findings)
 
@@ -134,7 +139,7 @@ def phash_profile() -> dict:
         "pixels": "RGB over white for alpha, then library grayscale and Lanczos 32x32",
         "distance": "Hamming",
         "search": "exact multi-index, radius+1 disjoint blocks",
-        "exact_pair_overlap": "retain both method-specific records",
+        "exact_pair_overlap": "suppress phash pairs with equal valid case-insensitive SHA-256",
     }
 
 
@@ -188,7 +193,7 @@ def compute_perceptual_hashes(
     return result, findings
 
 
-def _phash_candidates(images, radius, maximum):
+def _phash_candidates(images, radius, maximum, valid_sha256):
     if type(radius) is not int or not 0 <= radius <= 64:
         raise ValueError("pHash distance must be an integer between 0 and 64")
     if type(maximum) is not int or maximum < 1:
@@ -196,13 +201,13 @@ def _phash_candidates(images, radius, maximum):
 
     profile = phash_profile()
     run_id = stable_id(
-        "phash-v1",
+        "phash-v2",
         json.dumps(
             {
                 "profile": profile,
                 "threshold": radius,
                 "images": [
-                    (image.image_id, image.image_hash, image.perceptual_hash)
+                    (image.image_id, valid_sha256.get(image.image_id), image.perceptual_hash)
                     for image in sorted(images, key=lambda row: row.image_id)
                 ],
             },
@@ -250,6 +255,11 @@ def _phash_candidates(images, radius, maximum):
             distance = (value ^ bits).bit_count()
 
             if distance <= radius:
+                digest = valid_sha256.get(other)
+
+                if digest is not None and digest == valid_sha256.get(image.image_id):
+                    continue
+
                 if len(candidates) >= maximum:
                     raise ValueError("pHash candidate limit exceeded; no complete audit published")
 
