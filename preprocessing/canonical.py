@@ -14,6 +14,7 @@ from .contracts import (
     issue,
 )
 from .utils import relative_path, source_path, stable_id
+from .validation import valid_box, valid_dimensions
 
 
 def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -> CanonicalResult:
@@ -136,7 +137,7 @@ def _read_yolo(
     lines: list[str],
     result: CanonicalResult,
 ) -> None:
-    dimensions_known = all(type(size) is int and size > 0 for size in (image.width, image.height))
+    dimensions_known = valid_dimensions(image.width, image.height)
     incomplete = False
     nonblank = 0
 
@@ -208,15 +209,14 @@ def _read_yolo(
         )
 
         if not (
-            all(math.isfinite(v) for v in (cx, cy, width, height, *box))
+            all(math.isfinite(v) for v in (cx, cy, width, height))
             and 0 <= cx <= 1
             and 0 <= cy <= 1
             and 0 < width <= 1
             and 0 < height <= 1
             and 0 <= cx - width / 2 < cx + width / 2 <= 1
             and 0 <= cy - height / 2 < cy + height / 2 <= 1
-            and 0 <= x1 < x2 <= image.width
-            and 0 <= y1 < y2 <= image.height
+            and valid_box(box, image.width, image.height)
         ):
             finding(
                 "invalid_geometry", "Box violates finite, positive-extent or image-boundary rules."
