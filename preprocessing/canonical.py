@@ -14,11 +14,10 @@ from .contracts import (
     issue,
 )
 from .utils import relative_path, source_path, stable_id
+from .validation import valid_box, valid_dimensions
 
 
-def read_annotations(
-    root: Path, spec: DatasetSpec, images: list[ImageRecord], *, report_orphans: bool = False
-) -> CanonicalResult:
+def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -> CanonicalResult:
     # Read associated labels in order, preserving uncertain counts and source evidence.
     base = root.resolve(strict=True)
 
@@ -28,18 +27,7 @@ def read_annotations(
     if not spec.annotation_format.strip():
         raise ValueError("Annotation format must not be empty")
 
-    ids = [image.image_id for image in images]
-
-    if len(ids) != len(set(ids)) or any(image.dataset_id != spec.dataset_id for image in images):
-        raise ValueError("Invalid or duplicate image identity")
-
-    if spec.annotation_format.strip().casefold() == "mio_tcd_csv":
-        from .mio import read_mio_annotations
-
-        return read_mio_annotations(base, spec, images, report_orphans=report_orphans)
-
     paths: dict[str, Path] = {}
-    path_errors: dict[str, str] = {}
     owners: Counter[Path] = Counter()
     ids: set[str] = set()
 
@@ -53,12 +41,9 @@ def read_annotations(
             if relative_path(ref) != ref:
                 raise ValueError(f"Annotation reference must be normalized: {ref!r}")
 
-            try:
-                paths[ref] = source_path(base, ref)
-            except (ValueError, OSError) as exc:
-                path_errors[ref] = str(exc)
+            paths[ref] = source_path(base, ref)
 
-        owners.update({paths[ref] for ref in image.annotation_refs if ref in paths})
+        owners.update({paths[ref] for ref in image.annotation_refs})
 
     result = CanonicalResult([], [], [], [])
 
@@ -108,15 +93,10 @@ def read_annotations(
         ambiguous = (
             image.association_state.strip().casefold() == "ambiguous"
             or len(image.annotation_refs) != 1
-            or any(owners[paths[ref]] > 1 for ref in image.annotation_refs if ref in paths)
+            or any(owners[paths[ref]] > 1 for ref in image.annotation_refs)
         )
 
         for ref in image.annotation_refs:
-            if ref in path_errors:
-                observation(ref, "invalid", "unknown")
-                finding("unreadable_annotation", ref, path_errors[ref])
-                continue
-
             if spec.annotation_format.strip().casefold() != "yolo_bbox":
                 observation(ref, "unsupported", "unknown")
                 finding(
@@ -157,7 +137,7 @@ def _read_yolo(
     lines: list[str],
     result: CanonicalResult,
 ) -> None:
-    dimensions_known = all(type(size) is int and size > 0 for size in (image.width, image.height))
+    dimensions_known = valid_dimensions(image.width, image.height)
     incomplete = False
     nonblank = 0
 
@@ -229,15 +209,14 @@ def _read_yolo(
         )
 
         if not (
-            all(math.isfinite(v) for v in (cx, cy, width, height, *box))
+            all(math.isfinite(v) for v in (cx, cy, width, height))
             and 0 <= cx <= 1
             and 0 <= cy <= 1
             and 0 < width <= 1
             and 0 < height <= 1
             and 0 <= cx - width / 2 < cx + width / 2 <= 1
             and 0 <= cy - height / 2 < cy + height / 2 <= 1
-            and 0 <= x1 < x2 <= image.width
-            and 0 <= y1 < y2 <= image.height
+            and valid_box(box, image.width, image.height)
         ):
             finding(
                 "invalid_geometry", "Box violates finite, positive-extent or image-boundary rules."
