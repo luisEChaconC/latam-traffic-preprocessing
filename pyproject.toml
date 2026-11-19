@@ -13,10 +13,10 @@ dependencies = [
 ]
 
 [project.scripts]
-latam-inventory = "preprocessing.cli:main"
+latam-preprocess = "preprocessing.cli:main"
 
 [project.optional-dependencies]
-dev = ["ruff>=0.9", "pytest>=8"]
+dev = ["ruff>=0.9"]
 
 [tool.setuptools.packages.find]
 include = ["preprocessing*"]

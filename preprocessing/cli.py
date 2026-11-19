@@ -8,17 +8,21 @@ from .runner import run_inventory
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only, resumable road-user source inventory")
-    parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument(
+    commands = parser.add_subparsers(dest="command", required=True)
+    inventory = commands.add_parser(
+        "inventory", help="Inspect configured sources without modification"
+    )
+    inventory.add_argument("--root", required=True, type=Path)
+    inventory.add_argument("--config", required=True, type=Path)
+    inventory.add_argument("--output", required=True, type=Path)
+    inventory.add_argument("--resume", action="store_true")
+    inventory.add_argument(
         "--limit", type=int, help="Pilot limit per dataset, stratified by original split"
     )
-    parser.add_argument("--phash-distance", type=int, default=4)
-    parser.add_argument("--chunk-size", type=int, default=256)
-    parser.add_argument("--max-candidates", type=int, default=2_000_000)
-    parser.add_argument("--no-progress", action="store_true")
+    inventory.add_argument("--phash-distance", type=int, default=None)
+    inventory.add_argument("--chunk-size", type=int, default=256)
+    inventory.add_argument("--max-candidates", type=int, default=2_000_000)
+    inventory.add_argument("--no-progress", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 

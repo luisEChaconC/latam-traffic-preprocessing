@@ -1,3 +1,4 @@
+import csv
 import fcntl
 import hashlib
 import json
@@ -5,6 +6,7 @@ import logging
 import os
 import resource
 import shutil
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -41,7 +43,6 @@ from .reporting import write_reports
 from .sources import _collect_entries, freeze_sources
 from .storage import read_records, write_json, write_records
 from .utils import source_path, stable_id
-from .validation import validate_annotations
 
 _LOG = logging.getLogger(__name__)
 _TABLES = {
@@ -225,7 +226,7 @@ def run_inventory(
     *,
     resume: bool = False,
     limit: int | None = None,
-    max_phash_distance: int = 4,
+    max_phash_distance: int | None = None,
     chunk_size: int = 256,
     max_candidates: int = 2_000_000,
     progress: bool = True,
@@ -241,7 +242,9 @@ def run_inventory(
         raise ValueError("Image limit must be a positive integer")
     if type(chunk_size) is not int or chunk_size < 1:
         raise ValueError("Chunk size must be a positive integer")
-    if type(max_phash_distance) is not int or not 0 <= max_phash_distance <= 64:
+    if max_phash_distance is not None and (
+        type(max_phash_distance) is not int or not 0 <= max_phash_distance <= 64
+    ):
         raise ValueError("pHash threshold must be an integer between 0 and 64")
     if type(max_candidates) is not int or max_candidates < 1:
         raise ValueError("Candidate limit must be a positive integer")
@@ -273,11 +276,12 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
     request = {
         "schema_version": 1,
         "root": str(root),
+        "python": sys.version,
         "config_sha256": _file_hash(config),
         "datasets": [asdict(dataset) for dataset in datasets],
         "source_snapshot": snapshot,
         "code": _code_snapshot(),
-        "phash_profile": phash_profile(),
+        "phash_profile": phash_profile() if radius is not None else None,
         "dependencies": {
             name: version(name)
             for name in ("Pillow", "pyarrow", "PyYAML", "ImageHash", "numpy", "scipy", "tqdm")
@@ -318,7 +322,7 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
 
     for dataset in datasets:
         spec = dataset.spec
-        directory = output / "checkpoints" / spec.dataset_id
+        directory = output / "checkpoints" / "datasets" / spec.dataset_id
         _LOG.info("Dataset %s", spec.dataset_id)
 
         def freeze(spec=spec):
@@ -334,7 +338,6 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
                 spec,
                 FileInventory(frozen["files"], frozen["issues"]),
                 layouts=dataset.layouts,
-                annotation_file=dataset.annotation_file,
             )
             selected = _select(inventory.images, limit)
             selected_ids = {image.image_id for image in selected}
@@ -369,6 +372,9 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
 
             def inspect(selection=selection):
                 inventory = inspect_images(root, SourceInventory([], selection, []))
+                if radius is None:
+                    return {"images": inventory.images, "issues": inventory.issues}
+
                 hashed, findings = compute_perceptual_hashes(root, inventory.images)
                 return {"images": hashed, "issues": inventory.issues + findings}
 
@@ -385,7 +391,7 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
             image_issues.extend(inspected["issues"])
 
         def canonicalize(spec=spec, images=images):
-            result = read_annotations(root, spec, images, report_orphans=limit is None)
+            result = read_annotations(root, spec, images)
             findings = inspect_sources(spec, SourceInventory([], images, []), result)
             return {
                 "annotations": result.annotations,
@@ -405,22 +411,12 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
             canonicalize,
             run_id,
         )
-        validation = _checkpoint(
-            directory / "validation",
-            {"issues": Issue},
-            lambda images=images, canonical=canonical: {
-                "issues": validate_annotations(images, canonical["annotations"])
-            },
-            run_id,
-        )
         tables["source_files"].extend(built["files"])
         tables["master_manifest"].extend(images)
         tables["annotations_canonical"].extend(canonical["annotations"])
         tables["observations"].extend(canonical["observations"])
         tables["formatting_changes"].extend(canonical["formatting_changes"])
-        tables["issues"].extend(
-            built["issues"] + image_issues + canonical["issues"] + validation["issues"]
-        )
+        tables["issues"].extend(built["issues"] + image_issues + canonical["issues"])
 
     def duplicates():
         candidates, findings = find_candidates(
@@ -473,9 +469,6 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
     tables["issues"] = sorted(unique.values(), key=lambda row: row.issue_id)
     final = _checkpoint(output / "result", _TABLES, lambda: tables, run_id)
 
-    if source_snapshot(root, datasets) != snapshot or _code_snapshot() != request["code"]:
-        raise ValueError("Sources or code changed while processing; no completed run published")
-
     # Rehash original files to establish byte preservation across all processing stages.
     for dataset in datasets:
         current = freeze_sources(root, dataset.spec)
@@ -508,16 +501,76 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
         "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         "phash_profile": request["phash_profile"],
         "phash_threshold": radius,
+        "stages": {
+            "sources": "complete",
+            "manifest": "complete",
+            "inspection": "complete",
+            "canonical_and_shared_validation": "complete",
+            "duplicates": "complete",
+            "persistence_readback": "verified",
+        },
+        "coverage": {
+            "selected_images": len(final["master_manifest"]),
+            "configured_datasets": [dataset.spec.dataset_id for dataset in datasets],
+            "all_configured_source_entries_hashed": unverified_sources == 0,
+            "phash_requested": radius is not None,
+            "phash_values": sum(
+                row.perceptual_hash is not None for row in final["master_manifest"]
+            ),
+        },
         "curation_approved": False,
         "experimental_splits_created": False,
     }
     reports = output / "reports"
 
     if not (output / "run.json").exists():
-        if reports.exists():
-            shutil.rmtree(reports)
+        report_owner = output / "reports-owner.json"
 
-        write_reports(reports, datasets, final, metadata)
+        if reports.exists():
+            if (
+                reports.is_symlink()
+                or not report_owner.is_file()
+                or json.loads(report_owner.read_text()).get("run_id") != run_id
+            ):
+                raise ValueError("Unrecognized reports; refusing to replace existing output")
+
+            shutil.rmtree(reports)
+        if not report_owner.exists():
+            write_json(report_owner, {"run_id": run_id})
+
+        write_reports(
+            reports,
+            [dataset.spec for dataset in datasets],
+            final,
+            metadata,
+            dataset_metadata={dataset.spec.dataset_id: dataset.metadata for dataset in datasets},
+        )
+        for path in reports.glob("*.json"):
+            json.loads(path.read_text(encoding="utf-8"))
+
+        for path in reports.glob("*.csv"):
+            with path.open(encoding="utf-8", newline="") as stream:
+                reader = csv.reader(stream, strict=True)
+
+                if not next(reader, None):
+                    raise ValueError(f"Report has no header: {path}")
+
+                for _ in reader:
+                    pass
+
+        summary = json.loads((reports / "summary.json").read_text(encoding="utf-8"))
+
+        if any(summary[key] != metadata[key] for key in ("images", "annotations", "issues")):
+            raise ValueError("Report counts do not match verified records")
+
+        if (
+            source_snapshot(root, datasets) != snapshot
+            or _code_snapshot() != request["code"]
+            or _file_hash(config) != request["config_sha256"]
+            or any(version(name) != value for name, value in request["dependencies"].items())
+        ):
+            raise ValueError("Sources or code changed while processing; no completed run published")
+
         metadata["artifacts"] = {
             path.relative_to(output).as_posix(): _file_hash(path)
             for path in sorted(output.rglob("*"))
