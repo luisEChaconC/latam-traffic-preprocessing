@@ -14,15 +14,29 @@ import pyarrow.parquet as pq
 from .contracts import (
     Annotation,
     AnnotationObservation,
+    DuplicateCandidate,
+    DuplicateDecision,
     FormattingChange,
+    ImageDecision,
     ImageRecord,
     Issue,
     MappingAction,
+    ReviewItem,
     SourceFile,
 )
 
 Record = TypeVar(
-    "Record", SourceFile, ImageRecord, Annotation, AnnotationObservation, Issue, FormattingChange
+    "Record",
+    SourceFile,
+    ImageRecord,
+    Annotation,
+    AnnotationObservation,
+    Issue,
+    FormattingChange,
+    DuplicateCandidate,
+    DuplicateDecision,
+    ImageDecision,
+    ReviewItem,
 )
 
 # Explicit field specifications follow the dataclass order; ? means nullable.
@@ -44,10 +58,21 @@ _SPECS = {
         "annotation_id:s? source_text:s?"
     ),
     FormattingChange: "source_ref:s line_number:i before:s after:s",
+    DuplicateCandidate: "left_image_id:s right_image_id:s method:s distance:i? run_id:s",
+    DuplicateDecision: (
+        "decision_id:s image_ids:strings relationship:s representative_id:s? "
+        "label_conflict:b reason:s evidence_ref:s"
+    ),
+    ImageDecision: "image_id:s action:s reason:s decision_ref:s",
+    ReviewItem: (
+        "review_id:s kind:s image_ids:strings annotation_ids:strings subject_ref:s "
+        "base_artifact_ref:s reason:s"
+    ),
 }
 _TYPES = {
     "s": pa.string(),
     "i": pa.int64(),
+    "b": pa.bool_(),
     "action": pa.string(),
     "strings": pa.list_(pa.field("element", pa.string(), nullable=False)),
     "box": pa.list_(pa.field("element", pa.float64(), nullable=False), 4),
@@ -86,6 +111,8 @@ def _validate(value, kind, context, *, reading=False):
         valid = type(value) is str
     elif kind == "i":
         valid = type(value) is int and -(2**63) <= value < 2**63
+    elif kind == "b":
+        valid = type(value) is bool
     elif kind == "action":
         if reading:
             try:
