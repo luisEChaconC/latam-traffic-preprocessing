@@ -11,7 +11,6 @@ from .utils import relative_path
 class InventoryDataset:
     spec: DatasetSpec
     layouts: list[tuple[str, str]]
-    annotation_file: str | None
     metadata: dict
 
 
@@ -29,6 +28,13 @@ def load_datasets(path: Path) -> list[InventoryDataset]:
     roots = []
 
     for entry in config["datasets"]:
+        if not isinstance(entry, dict):
+            raise ValueError("Each dataset must be a mapping")
+        required = {"dataset_id", "root", "images_dir", "labels_dir", "classes"}
+
+        if not required <= entry.keys():
+            raise ValueError("Dataset is missing required configuration fields")
+
         spec = DatasetSpec(
             **{
                 key: entry[key]
@@ -60,9 +66,22 @@ def load_datasets(path: Path) -> list[InventoryDataset]:
 
         ids.add(spec.dataset_id)
         roots.append(dataset_root)
+
+        if spec.annotation_format != "yolo_bbox":
+            raise ValueError(
+                "Inventory supports yolo_bbox; other formats require a separate adapter"
+            )
+        if "annotation_file" in entry:
+            raise ValueError("Shared annotation files require a separate adapter")
+
         layouts = []
 
-        for layout in entry.get("layouts", [[spec.images_dir, spec.labels_dir]]):
+        declared = entry.get("layouts", [[spec.images_dir, spec.labels_dir]])
+
+        if not isinstance(declared, list):
+            raise ValueError("Layouts must be a list")
+
+        for layout in declared:
             if not isinstance(layout, list) or len(layout) != 2:
                 raise ValueError("Each layout is [images_directory, labels_directory]")
 
@@ -75,18 +94,31 @@ def load_datasets(path: Path) -> list[InventoryDataset]:
             ):
                 raise ValueError("Image layouts must be disjoint and separate from label roots")
 
+            if any(
+                PurePosixPath(labels).is_relative_to(previous)
+                or PurePosixPath(previous).is_relative_to(labels)
+                for _, previous in layouts
+            ):
+                raise ValueError("Label layouts must be disjoint")
+
             layouts.append((images, labels))
 
-        annotation_file = entry.get("annotation_file")
+        if not layouts:
+            raise ValueError("At least one layout is required")
 
-        if annotation_file is not None:
-            annotation_file = relative_path(annotation_file)
+        for images, _ in layouts:
+            if any(
+                PurePosixPath(images).is_relative_to(labels)
+                or PurePosixPath(labels).is_relative_to(images)
+                for _, labels in layouts
+            ):
+                raise ValueError("Image and label roots must not overlap")
 
         metadata = entry.get("metadata", {})
 
         if not isinstance(metadata, dict):
             raise ValueError("Dataset metadata must be a mapping")
 
-        result.append(InventoryDataset(spec, layouts, annotation_file, metadata))
+        result.append(InventoryDataset(spec, layouts, metadata))
 
     return result

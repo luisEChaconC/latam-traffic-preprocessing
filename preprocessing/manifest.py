@@ -23,7 +23,6 @@ def build_manifest(
     inventory: FileInventory,
     *,
     layouts: list[tuple[str, str]] | None = None,
-    annotation_file: str | None = None,
 ) -> SourceInventory:
     # Build image identities, original splits and YOLO associations
     dataset = PurePosixPath(relative_path(spec.root))
@@ -31,10 +30,24 @@ def build_manifest(
         (dataset / relative_path(images), dataset / relative_path(labels))
         for images, labels in (layouts or [(spec.images_dir, spec.labels_dir)])
     ]
-    images_dir, labels_dir = layout_paths[0]
 
-    if any(images == labels for images, labels in layout_paths):
-        raise ValueError("Image and label directories must be different")
+    for index, (images, labels) in enumerate(layout_paths):
+        if any(
+            labels.is_relative_to(previous) or previous.is_relative_to(labels)
+            for _, previous in layout_paths[:index]
+        ):
+            raise ValueError("Label layouts must be disjoint")
+
+        if any(
+            images.is_relative_to(other) or other.is_relative_to(images)
+            for other, _ in layout_paths[:index]
+        ):
+            raise ValueError("Image layouts must be disjoint")
+        if any(
+            images.is_relative_to(labels) or labels.is_relative_to(images)
+            for _, labels in layout_paths
+        ):
+            raise ValueError("Image and label roots must not overlap")
     if not spec.annotation_format.strip():
         raise ValueError("annotation_format must not be empty")
 
@@ -63,8 +76,6 @@ def build_manifest(
         is_label = record.kind == "file" and (
             any(path.is_relative_to(labels) for _, labels in layout_paths)
             and path.suffix.lower() in _ANNOTATION_EXTENSIONS
-            or annotation_file is not None
-            and path == dataset / annotation_file
         )
         kind = "image" if is_image else "annotation" if is_label else "metadata"
         result.files.append(replace(record, kind=kind))
@@ -108,38 +119,23 @@ def build_manifest(
             )
         )
 
-    if spec.annotation_format.strip().casefold() == "mio_tcd_csv":
-        if not annotation_file:
-            raise ValueError("MIO-TCD requires an explicit ground-truth CSV reference")
+    for images_dir, labels_dir in layout_paths:
+        subset = SourceInventory(
+            [],
+            [
+                image
+                for image in result.images
+                if image_paths[image.image_path].is_relative_to(images_dir)
+            ],
+            [],
+        )
+        paths = {image.image_path: image_paths[image.image_path] for image in subset.images}
+        labels = {ref: path for ref, path in label_paths.items() if path.is_relative_to(labels_dir)}
+        _associate(subset, spec, paths, labels, images_dir, labels_dir)
+        replacements = {image.image_id: image for image in subset.images}
+        result.images = [replacements.get(image.image_id, image) for image in result.images]
+        result.issues.extend(subset.issues)
 
-        ref = (dataset / relative_path(annotation_file)).as_posix()
-        result.images = [
-            replace(
-                image,
-                annotation_refs=(ref,) if image.original_split == "train" else (),
-                association_state="associated" if image.original_split == "train" else "missing",
-            )
-            for image in result.images
-        ]
-    else:
-        for images_dir, labels_dir in layout_paths:
-            subset = SourceInventory(
-                [],
-                [
-                    image
-                    for image in result.images
-                    if image_paths[image.image_path].is_relative_to(images_dir)
-                ],
-                [],
-            )
-            paths = {image.image_path: image_paths[image.image_path] for image in subset.images}
-            labels = {
-                ref: path for ref, path in label_paths.items() if path.is_relative_to(labels_dir)
-            }
-            _associate(subset, spec, paths, labels, images_dir, labels_dir)
-            replacements = {image.image_id: image for image in subset.images}
-            result.images = [replacements.get(image.image_id, image) for image in result.images]
-            result.issues.extend(subset.issues)
     result.issues.sort(key=lambda finding: (finding.source_ref, finding.code, finding.issue_id))
 
     return result
