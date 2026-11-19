@@ -14,7 +14,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Literal, get_args, get_origin, get_type_hints
 
-from .contracts import (
+from ...contracts import (
     Annotation,
     AnnotationObservation,
     DuplicateCandidate,
@@ -23,9 +23,9 @@ from .contracts import (
     Issue,
     ReviewItem,
 )
-from .storage import write_json
-from .utils import source_path
-from .validation import valid_box, valid_dimensions
+from ...storage import write_json
+from ...utils import source_path
+from ...validation import valid_box, valid_dimensions
 
 _HEADER = (
     "review_id",
@@ -44,21 +44,6 @@ _ROLES = {
     "observations": AnnotationObservation,
     "issues": Issue,
 }
-_CSS = (
-    "body{font:16px sans-serif;margin:24px;color:#17212b;background:#fafafa}"
-    "a{color:#07589c}nav{display:flex;gap:20px;margin:18px 0}h1{font-size:26px}"
-    "h2{font-size:20px;margin:0 0 12px}.versions{display:flex;gap:24px;"
-    "overflow-x:auto;align-items:flex-start;padding-bottom:12px}"
-    ".version{flex:0 0 auto}img{display:block;max-width:100%;height:auto}"
-    ".preview{display:flex;align-items:flex-start;background:#eee}"
-    ".warning{background:#fff0ce;padding:12px;overflow-wrap:anywhere}"
-    "button{font:inherit;cursor:pointer;padding:9px 14px;border:1px solid #07589c;"
-    "border-radius:4px;background:white;color:#07589c}"
-    "button[aria-pressed=true]{background:#07589c;color:white}"
-    "button:focus-visible{outline:3px solid #c17400;outline-offset:2px}"
-    ".choose{background:#07589c;color:white}.choose[aria-pressed=true]{background:#163d26}"
-    "li{margin:12px 0}.toolbar{margin-bottom:22px}"
-)
 
 
 def _sha(path):
@@ -322,7 +307,8 @@ def _document(title, body):
     return (
         '<!doctype html><html lang="es"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{_text(title)}</title><style>{_CSS}</style><body>"
+        f'<title>{_text(title)}</title><link rel="stylesheet" href="duplicate_label_viewer.css">'
+        "<body>"
         f'<h1 id="page-title">{_text(title)}</h1>{body}</body></html>'
     ).encode()
 
@@ -664,77 +650,6 @@ def _prepare_group(
             base.close()
 
 
-_SCRIPT = r"""
-(() => {
-    const data = JSON.parse(document.getElementById("review-data").textContent);
-    const selections = new Map();
-    const panels = Array.from(document.querySelectorAll(".group"));
-    const overview = document.getElementById("overview");
-    const downloadButton = document.getElementById("download");
-
-    function show(index) {
-        const active = Number.isInteger(index) && index >= 0 && index < panels.length;
-        panels.forEach((panel, i) => { panel.hidden = !active || i !== index; });
-        overview.hidden = active;
-        const title = active ? `Grupo ${index + 1} de ${panels.length}` : "Índice";
-        document.getElementById("page-title").textContent = title;
-        document.title = title;
-        document.querySelectorAll("[data-choose]").forEach(button => {
-            const selected = selections.get(Number(button.dataset.group));
-            button.setAttribute("aria-pressed", String(selected === Number(button.dataset.choose)));
-        });
-        downloadButton.textContent = `Descargar selecciones (${selections.size})`;
-        window.scrollTo(0, 0);
-    }
-
-    function choose(groupIndex, versionIndex) {
-        if (!Number.isInteger(groupIndex) || !Number.isInteger(versionIndex)) return;
-        const group = data.groups[groupIndex];
-        if (!group || !group.versions[versionIndex]) return;
-        selections.set(groupIndex, versionIndex);
-        show(groupIndex + 1);
-    }
-
-    function csvCell(value) {
-        return /[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
-    }
-
-    function download() {
-        const rows = [data.header];
-        data.groups.forEach((group, index) => {
-            const member = group.versions[selections.get(index)];
-            if (member) rows.push([...group.prefix, "choose_labels", member]);
-        });
-        const csv = rows.map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
-        const url = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"}));
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = data.filename;
-        document.body.append(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
-    document.addEventListener("click", event => {
-        const button = event.target.closest("button");
-        if (!button) return;
-        if (button === downloadButton) download();
-        else if (button.hasAttribute("data-open")) show(Number(button.dataset.open));
-        else if (button.hasAttribute("data-choose")) {
-            choose(Number(button.dataset.group), Number(button.dataset.choose));
-        } else if (button.hasAttribute("data-skip")) {
-            const index = Number(button.dataset.skip);
-            selections.delete(index);
-            show(index + 1);
-        }
-    });
-    document.getElementById("viewer").hidden = false;
-    show(-1);
-})();
-"""
-
-
 def _navigation(index):
     return (
         f'<nav><button type="button" data-skip="{index}">Siguiente sin elegir</button>'
@@ -744,18 +659,22 @@ def _navigation(index):
 
 def _group_view(index, entries):
     entry = entries[index]
-    body = f'<section class="group" id="group-{index + 1:06d}" hidden>'
+    preview_width, preview_height = entry["preview_size"] or (640, 240)
+    body = (
+        f'<section class="group" id="group-{index + 1:06d}" '
+        f'data-preview-width="{max(320, preview_width)}" '
+        f'data-preview-height="{preview_height}" hidden>'
+    )
     body += "".join(
         '<p class="warning">' + _text(problem) + "</p>" for problem in entry["problems"]
     )
 
     body += '<div class="versions">'
-    preview_width, preview_height = entry["preview_size"] or (640, 240)
 
     for i, version in enumerate(entry["versions"]):
         name = _version_name(i + 1)
-        body += f'<section class="version" style="width:{max(320, preview_width)}px">'
-        body += f'<h2>{name}</h2><div class="preview" style="height:{preview_height}px">'
+        body += '<section class="version">'
+        body += f'<h2>{name}</h2><div class="preview">'
 
         if version["preview_path"]:
             body += f'<img loading="lazy" src="{version["preview_path"]}" alt="{name}">'
@@ -826,7 +745,7 @@ def _viewer_page(entries, snapshot, filename):
 
     body += "</section>" + "".join(_group_view(i, entries) for i in range(len(entries)))
     body += '</main><script type="application/json" id="review-data">' + payload + "</script>"
-    body += "<script>" + _SCRIPT + "</script>"
+    body += '<script src="duplicate_label_viewer.js"></script>'
     return _document("Índice", body)
 
 
@@ -886,10 +805,18 @@ def export_duplicate_label_review(
         key=lambda key: json.dumps(key, ensure_ascii=True),
     )
     palette = {key: "#" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:6] for key in keys}
+    asset_dir = Path(__file__).parent
+    assets = {
+        name: (asset_dir / name).read_bytes()
+        for name in ("duplicate_label_viewer.css", "duplicate_label_viewer.js")
+    }
     output.mkdir()
     (output / "previews").mkdir()
 
     try:
+        for name, content in assets.items():
+            _publish(output / name, content)
+
         entries = [
             _prepare_group(
                 root,
@@ -913,8 +840,11 @@ def export_duplicate_label_review(
         manifest = {
             "schema_version": 1,
             "generator": {
-                "version": "duplicate-label-viewer-v4",
+                "version": "duplicate-label-viewer-v5",
                 "source_sha256": _sha(Path(__file__)),
+                "assets": {
+                    name: hashlib.sha256(content).hexdigest() for name, content in assets.items()
+                },
             },
             "preference_csv": {
                 "schema_version": 2,
@@ -949,6 +879,10 @@ def export_duplicate_label_review(
             for version in entry["versions"]:
                 if version["preview_path"] and not (output / version["preview_path"]).is_file():
                     raise OSError(f"Missing declared preview: {version['preview_path']}")
+
+        for name, content in assets.items():
+            if _sha(output / name) != hashlib.sha256(content).hexdigest():
+                raise OSError(f"Viewer asset changed or incomplete: {output / name}")
 
         page = _viewer_page(entries, snapshot, decisions.name)
         _publish(decisions, _csv_row(_HEADER).encode("utf-8"))
