@@ -25,12 +25,16 @@ _IMPLEMENTATION = "exact-duplicates-v1"
 def find_candidates(
     root: Path,
     images: list[ImageRecord],
-    max_phash_distance: int,
+    max_phash_distance: int | None = None,
     *,
-    include_phash: bool = False,
     max_candidates: int = 2_000_000,
 ) -> tuple[list[DuplicateCandidate], list[Issue]]:
     # Reuse byte hashes; optionally compare hashes produced under the fixed pHash profile.
+    if max_phash_distance is not None and (
+        type(max_phash_distance) is not int or not 0 <= max_phash_distance <= 64
+    ):
+        raise ValueError("pHash distance must be None or an integer between 0 and 64")
+
     seen: set[str] = set()
 
     for image in images:
@@ -104,7 +108,7 @@ def find_candidates(
     ]
     candidates.sort(key=lambda candidate: (candidate.left_image_id, candidate.right_image_id))
 
-    if include_phash:
+    if max_phash_distance is not None:
         perceptual, findings = _phash_candidates(images, max_phash_distance, max_candidates)
         candidates.extend(perceptual)
         issues.extend(findings)

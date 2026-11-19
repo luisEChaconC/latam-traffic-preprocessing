@@ -427,7 +427,6 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
             root,
             tables["master_manifest"],
             radius,
-            include_phash=True,
             max_candidates=maximum,
         )
         decisions, actions, reviews = resolve_candidates(
