@@ -735,30 +735,19 @@ _SCRIPT = r"""
 """
 
 
-def _navigation(index, entries):
-    buttons = []
-
-    if index:
-        buttons.append(f'<button type="button" data-open="{index - 1}">Anterior</button>')
-
-    buttons.append(f'<button type="button" data-skip="{index}">Siguiente sin elegir</button>')
-    buttons.append('<button type="button" data-open="-1">Índice</button>')
-    return "<nav>" + "".join(buttons) + "</nav>"
+def _navigation(index):
+    return (
+        f'<nav><button type="button" data-skip="{index}">Siguiente sin elegir</button>'
+        '<button type="button" data-open="-1">Índice</button></nav>'
+    )
 
 
 def _group_view(index, entries):
     entry = entries[index]
-    nav = _navigation(index, entries)
-    body = f'<section class="group" id="group-{index + 1:06d}" hidden>' + nav
+    body = f'<section class="group" id="group-{index + 1:06d}" hidden>'
     body += "".join(
         '<p class="warning">' + _text(problem) + "</p>" for problem in entry["problems"]
     )
-
-    if not any(version["choose_labels"] for version in entry["versions"]):
-        body += (
-            "<p>No hay versiones disponibles para elegir. "
-            "Puedes continuar sin registrar una decisión.</p>"
-        )
 
     body += '<div class="versions">'
     preview_width, preview_height = entry["preview_size"] or (640, 240)
@@ -786,10 +775,13 @@ def _group_view(index, entries):
         )
         body += "</section>"
 
-    return body + "</div>" + nav + "</section>"
+    return body + "</div>" + _navigation(index) + "</section>"
 
 
 def _viewer_page(entries, snapshot, filename):
+    entries = [
+        entry for entry in entries if any(version["choose_labels"] for version in entry["versions"])
+    ]
     data = {
         "header": list(_HEADER),
         "filename": filename,
@@ -819,8 +811,6 @@ def _viewer_page(entries, snapshot, filename):
     body = (
         "<noscript><p>Activa JavaScript para elegir y descargar las selecciones.</p></noscript>"
         '<main id="viewer" hidden><div class="toolbar">'
-        '<p class="warning">Las selecciones se conservan durante esta sesión. '
-        "Descarga el CSV antes de cerrar o recargar.</p>"
         '<button type="button" id="download">Descargar selecciones</button></div>'
         '<section id="overview"><ul>'
     )
@@ -923,7 +913,7 @@ def export_duplicate_label_review(
         manifest = {
             "schema_version": 1,
             "generator": {
-                "version": "duplicate-label-viewer-v3",
+                "version": "duplicate-label-viewer-v4",
                 "source_sha256": _sha(Path(__file__)),
             },
             "preference_csv": {
@@ -932,6 +922,11 @@ def export_duplicate_label_review(
                 "actions": ["choose_labels"],
                 "download_filename": decisions.name,
                 "storage": "in-memory document session; reload clears selections",
+            },
+            "viewer_policy": {
+                "groups_without_eligible_versions": "hidden from the viewer",
+                "curation_decision": "discard all members of these groups from the curated dataset",
+                "applied_by_viewer": False,
             },
             "input_artifacts": artifacts,
             "settings": {
