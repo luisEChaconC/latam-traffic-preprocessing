@@ -347,11 +347,10 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
             directory / "sources", {"files": SourceFile, "issues": Issue}, freeze, run_id
         )
 
-        def manifest(spec=spec, frozen=frozen, dataset=dataset):
+        def manifest(spec=spec, frozen=frozen):
             inventory = build_manifest(
                 spec,
                 FileInventory(frozen["files"], frozen["issues"]),
-                layouts=dataset.layouts,
             )
             selected = _select(inventory.images, limit)
             selected_ids = {image.image_id for image in selected}
@@ -501,7 +500,7 @@ def _run(root, config, output, datasets, resume, limit, radius, chunk_size, maxi
         "schema_version": 1,
         "run_id": run_id,
         "state": "complete",
-        "scope": "all images in configured local sources"
+        "scope": "all images under configured image directories"
         if limit is None
         else f"pilot: at most {limit} images per dataset",
         "source_bytes_preserved": unverified_sources == 0,
