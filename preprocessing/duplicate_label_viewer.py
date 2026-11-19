@@ -9,7 +9,7 @@ import stat
 import struct
 import tempfile
 import types
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Literal, get_args, get_origin, get_type_hints
@@ -34,7 +34,6 @@ _HEADER = (
     "view_snapshot_id",
     "action",
     "selected_label_image_id",
-    "reason",
 )
 _ROLES = {
     "candidates": DuplicateCandidate,
@@ -47,12 +46,16 @@ _ROLES = {
 }
 _CSS = (
     "body{font:16px sans-serif;margin:24px;color:#17212b;background:#fafafa}"
-    "a{color:#07589c}pre,td{overflow-wrap:anywhere;white-space:pre-wrap}"
-    "table{border-collapse:collapse;width:100%;margin:12px 0}td,th{border:1px solid #aaa;"
-    "padding:6px;text-align:left;vertical-align:top}pre{background:#eee;padding:10px}"
-    ".versions{display:flex;gap:24px;overflow-x:auto;align-items:flex-start}"
-    ".version{flex:0 0 auto;width: min(960px,90vw)}img{max-width:100%;height:auto}"
-    ".warning{background:#fff0ce;padding:12px}nav{margin:18px 0}"
+    "a{color:#07589c}nav{display:flex;gap:20px;margin:18px 0}h1{font-size:26px}"
+    "h2{font-size:20px;margin:0 0 12px}.versions{display:flex;gap:24px;"
+    "overflow-x:auto;align-items:flex-start;padding-bottom:12px}"
+    ".version{flex:0 0 auto}img{display:block;max-width:100%;height:auto}"
+    ".preview{display:flex;align-items:flex-start;background:#eee}"
+    ".warning{background:#fff0ce;padding:12px;overflow-wrap:anywhere}"
+    "textarea{box-sizing:border-box;width:100%;padding:10px;margin:8px 0;"
+    "font:13px monospace;min-height:10em;resize:vertical;white-space:pre-wrap;"
+    "overflow-wrap:anywhere}"
+    "label{display:block;margin-top:16px}li{margin:12px 0}"
 )
 
 
@@ -313,24 +316,9 @@ def _text(value):
     return html.escape(str(value), quote=True)
 
 
-def _table(rows):
-    return (
-        "<table>"
-        + "".join(
-            "<tr>" + "".join("<td>" + _text(cell) + "</td>" for cell in row) + "</tr>"
-            for row in rows
-        )
-        + "</table>"
-    )
-
-
-def _details(record):
-    return _table((key, value) for key, value in asdict(record).items())
-
-
 def _document(title, body):
     return (
-        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<!doctype html><html lang="es"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{_text(title)}</title><style>{_CSS}</style><body>"
         f"<h1>{_text(title)}</h1>{body}</body></html>"
@@ -348,8 +336,104 @@ def _class_key(image, annotation):
 
 
 def _caption(key):
-    dataset, raw_id, name = key
-    return f"{dataset} / {raw_id if raw_id is not None else 'unknown ID'} / {name or 'unresolved'}"
+    _, raw_id, name = key
+    return name or raw_id or "Clase desconocida"
+
+
+def _version_name(index):
+    letters = ""
+
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        letters = chr(65 + remainder) + letters
+
+    return "Versión " + letters
+
+
+def _version_problems(
+    image, rows, observations, findings, ambiguous, frame_ok, undrawn, access_failed, has_base
+):
+    problems = []
+    codes = {finding.code.casefold() for _, finding in findings}
+    parsed_empty = any(
+        row.parse_state == "parsed"
+        and row.label_state == "empty"
+        and row.record_count == 0
+        and row.source_ref in image.annotation_refs
+        for _, row in observations
+    )
+    partial = bool(rows) and (
+        any(row.parse_state != "parsed" for _, row in observations)
+        or bool(
+            codes
+            & {
+                "invalid_yolo_record",
+                "invalid_line",
+                "missing_dimensions",
+                "unreadable_annotation",
+                "missing_annotation",
+                "unsupported_format",
+            }
+        )
+    )
+
+    if access_failed and has_base:
+        problems.append("Imagen no disponible; se muestra otra copia del grupo.")
+    if ambiguous:
+        if image.association_state.strip().casefold() == "ambiguous" or any(
+            "ambiguous" in code for code in codes
+        ):
+            problems.append("Asociación de etiquetas ambigua. No se puede elegir esta versión.")
+        elif rows or parsed_empty:
+            problems.append(
+                "No se pudo confirmar a qué imagen pertenecen las etiquetas. "
+                "No se puede elegir esta versión."
+            )
+    if partial:
+        problems.append("Etiquetas parcialmente convertidas; pueden faltar objetos en la vista.")
+    if undrawn:
+        message = (
+            "1 caja no puede dibujarse" if undrawn == 1 else f"{undrawn} cajas no pueden dibujarse"
+        )
+        problems.append(message + "; la vista no muestra todos los objetos.")
+        if has_base and not frame_ok:
+            problems.append("Las dimensiones no coinciden o faltan; no se pueden ubicar las cajas.")
+    if not rows:
+        if not parsed_empty:
+            if any(row.parse_state == "unsupported" for _, row in observations):
+                problems.append(
+                    "No se pueden leer estas etiquetas. No se puede elegir esta versión."
+                )
+            else:
+                problems.append(
+                    "Etiquetas no disponibles o no leídas. No se puede elegir esta versión."
+                )
+    if "invalid_geometry" in codes and not undrawn:
+        problems.append("Hay cajas con geometría dudosa; comprueba su posición antes de elegir.")
+
+    handled = {
+        "invalid_geometry",
+        "invalid_yolo_record",
+        "invalid_line",
+        "missing_dimensions",
+        "missing_annotation",
+        "unreadable_annotation",
+        "unsupported_format",
+        "ambiguous_association",
+        "missing_image_hash",
+        "invalid_image_hash",
+    }
+
+    if any(
+        finding.severity in ("error", "warning") and finding.code.casefold() not in handled
+        for _, finding in findings
+    ):
+        problems.append(
+            "Se detectaron problemas adicionales en esta versión; "
+            "la comparación puede estar incompleta."
+        )
+
+    return problems
 
 
 def _prepare_group(
@@ -363,8 +447,12 @@ def _prepare_group(
         isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{64}", value) for value in hashes
     )
     hash_ok = good_hashes and len({value.lower() for value in hashes}) == 1
-    warnings = [] if hash_ok else ["Missing, invalid or inconsistent group SHA-256; pending only."]
+    warnings = (
+        [] if hash_ok else ["Missing, invalid or inconsistent group SHA-256; selection blocked."]
+    )
     access = {}
+    failed_images = set()
+    changed_images = set()
     base, render_source, original_size = None, None, None
 
     try:
@@ -384,7 +472,8 @@ def _prepare_group(
 
                     if digest != image.image_hash.lower():
                         hash_ok = False
-                        raise ValueError("Changed image bytes: SHA-256 mismatch; pending only")
+                        changed_images.add(image.image_id)
+                        raise ValueError("Changed image bytes: SHA-256 mismatch; selection blocked")
 
                     if base is None:
                         stream.seek(0)
@@ -406,10 +495,11 @@ def _prepare_group(
                 Image.DecompressionBombError,
             ) as exc:
                 access[image.image_id] = str(exc)
+                failed_images.add(image.image_id)
                 warnings.append(f"{image.image_id}: {exc}")
 
         if base is None:
-            warnings.append("No verified decodable visual base; pending only.")
+            warnings.append("No verified decodable visual base; selection blocked.")
 
         versions = []
         group_path = f"groups/g{number:06d}.html"
@@ -503,6 +593,17 @@ def _prepare_group(
             versions.append(
                 {
                     "image_id": image.image_id,
+                    "problems": _version_problems(
+                        image,
+                        rows,
+                        observations,
+                        findings,
+                        ambiguous,
+                        frame_ok,
+                        sum(bool(value) for value in failures),
+                        image.image_id in failed_images and image.image_id not in changed_images,
+                        base is not None,
+                    ),
                     "annotation_ids": [row.annotation_id for row in rows],
                     "observation_indices": [i for i, _ in observations],
                     "issue_ids": [row.issue_id for _, row in findings],
@@ -525,7 +626,20 @@ def _prepare_group(
                 }
             )
 
+        problems = []
+
+        if changed_images:
+            problems.append("Los bytes de la imagen cambiaron. No se puede elegir en este grupo.")
+        elif not hash_ok:
+            problems.append(
+                "No se pudo confirmar que las imágenes sean idénticas. "
+                "No se puede elegir en este grupo."
+            )
+        if base is None:
+            problems.append("Imagen no disponible. No se puede elegir en este grupo.")
+
         return {
+            "problems": problems,
             "review": {
                 **asdict(review),
                 "image_ids": list(review.image_ids),
@@ -549,127 +663,60 @@ def _prepare_group(
 
 
 def _navigation(index, entries):
-    links = ['<a href="../index.html">Index</a>']
+    links = []
 
-    for label, position in (("Previous", index - 1), ("Next", index + 1)):
+    for label, position in (("Anterior", index - 1), ("Siguiente", index + 1)):
         if 0 <= position < len(entries):
             filename = Path(entries[position]["page_path"]).name
             links.append(f'<a href="{filename}">{label}</a>')
 
-    return "<nav>" + " | ".join(links) + "</nav>"
+    links.append('<a href="../index.html">Índice</a>')
+    return "<nav>" + "".join(links) + "</nav>"
 
 
-def _group_page(index, entries, snapshot, image_map, labels, obs, issues, palette):
+def _group_page(index, entries, snapshot):
     entry = entries[index]
-    review, group = entry["review"], entry["group"]
+    review = entry["review"]
     nav = _navigation(index, entries)
-    body = nav + f"<p>Group {index + 1} of {len(entries)}</p>"
-    body += _table(
-        [
-            *review.items(),
-            *group.items(),
-            ("view_snapshot_id", snapshot),
-            ("SHA-256", entry["sha256"]),
-            ("render_source_image_id", entry["render_source_image_id"]),
-            ("original_size", entry["original_size"]),
-            ("preview_size", entry["preview_size"]),
-            ("scale_xy", entry["scale_xy"]),
-        ]
-    )
-    body += (
-        '<p class="warning">'
-        + (
-            "Detected label differences; human comparison required."
-            if group["label_conflict"]
-            else "No conflict demonstrated; semantics and completeness unverified."
-        )
-        + "</p>"
-    )
-    body += "<p>Preview source is a rendering choice. Preferences do not choose an image "
-    body += "representative, exclude images, replace labels, remove holds or certify quality.</p>"
-    body += "<p>Edit the separate CSV manually. Require a nonempty reason for either action. "
-    body += "Keep one active row per snapshot/review. These pages never save or apply decisions. "
-    body += "Optional source-class/taxonomy/mapping context: see bundle input_artifacts; "
-    body += "any context not supplied is unavailable.</p>"
+    body = nav + "<p>Copia la fila de la versión elegida al CSV.</p>"
     body += "".join(
-        '<p class="warning">' + _text(warning) + "</p>" for warning in entry["warnings"]
+        '<p class="warning">' + _text(problem) + "</p>" for problem in entry["problems"]
     )
-    body += (
-        "<p>"
-        + " | ".join(
-            f'<a href="#v{i}">{_text(version["image_id"])}</a>'
-            for i, version in enumerate(entry["versions"], 1)
+
+    if not any(version["choose_labels"] for version in entry["versions"]):
+        body += (
+            "<p>No hay versiones disponibles para elegir. "
+            "Puedes continuar sin registrar una decisión.</p>"
         )
-        + "</p>"
-    )
+
+    body += '<div class="versions">'
     prefix = [review["review_id"], review["subject_ref"], review["base_artifact_ref"], snapshot]
-    body += (
-        "<h2>Pending row template</h2><pre>"
-        + _text(_csv_row([*prefix, "pending", "", "REPLACE WITH YOUR REASON"]))
-        + '</pre><div class="versions">'
-    )
+    preview_width, preview_height = entry["preview_size"] or (640, 240)
 
     for i, version in enumerate(entry["versions"], 1):
-        image = image_map[version["image_id"]]
-        body += f'<section class="version" id="v{i}">'
+        name = _version_name(i)
+        body += f'<section class="version" style="width:{max(320, preview_width)}px">'
+        body += f'<h2>{name}</h2><div class="preview" style="height:{preview_height}px">'
 
         if version["preview_path"]:
-            body += f'<img loading="lazy" src="../{version["preview_path"]}" '
-            body += f'alt="Supplied labels for {_text(image.image_id)}">'
+            body += f'<img loading="lazy" src="../{version["preview_path"]}" alt="{name}">'
         else:
-            body += '<p class="warning">Preview unavailable: no verified decodable base.</p>'
+            body += '<p class="warning">Imagen no disponible.</p>'
 
-        body += f"<h2>{_text(image.image_id)}</h2>"
-        body += _details(image) + _table(version.items())
-        counts = Counter(_class_key(image, row) for row in labels[image.image_id])
-        body += "<h3>Original-class legend and supplied counts</h3>"
-        body += _table(
-            (_caption(key), palette[key], count)
-            for key, count in sorted(counts.items(), key=lambda pair: _caption(pair[0]))
-        )
-        body += "<h3>Every supplied canonical object</h3>"
-
-        for row in sorted(labels[image.image_id], key=lambda row: row.annotation_id):
-            body += (
-                _details(row)
-                + "<p>"
-                + _text(version["object_failures"].get(row.annotation_id, "Drawn"))
-                + "</p>"
-            )
-
-        body += "<h3>Observations (source counts remain as supplied)</h3>"
-        body += "".join(_details(row) for _, row in obs[image.image_id]) or "<p>Unknown context</p>"
-        body += "<h3>Issues and unconverted source evidence</h3>"
-        body += (
-            "".join(_details(row) for _, row in issues[image.image_id]) or "<p>None supplied</p>"
-        )
-        body += "<h3>Choose labels row template</h3>"
+        body += f"</div><p>{version['supplied_count']} objetos</p>"
 
         if version["choose_labels"]:
-            body += (
-                "<pre>"
-                + _text(
-                    _csv_row(
-                        [
-                            *prefix,
-                            "choose_labels",
-                            image.image_id,
-                            "REPLACE WITH YOUR REASON",
-                        ]
-                    )
-                )
-                + "</pre>"
-            )
-        else:
-            body += (
-                '<p class="warning">Unavailable: '
-                + _text("; ".join(version["missing_prerequisites"]))
-                + ". Use pending.</p>"
-            )
+            row = _csv_row([*prefix, "choose_labels", version["image_id"]]).rstrip("\r\n")
+            body += f'<label for="selection-{i}">Fila CSV para copiar</label>'
+            body += f'<textarea id="selection-{i}" readonly rows="6" spellcheck="false" '
+            body += f'aria-label="Fila CSV de {name}">{_text(row)}</textarea>'
 
+        body += "".join(
+            '<p class="warning">' + _text(problem) + "</p>" for problem in version["problems"]
+        )
         body += "</section>"
 
-    return _document(review["review_id"], body + "</div>" + nav)
+    return _document(f"Grupo {index + 1} de {len(entries)}", body + "</div>" + nav)
 
 
 def export_duplicate_label_review(
@@ -756,8 +803,13 @@ def export_duplicate_label_review(
         manifest = {
             "schema_version": 1,
             "generator": {
-                "version": "duplicate-label-viewer-v1",
+                "version": "duplicate-label-viewer-v2",
                 "source_sha256": _sha(Path(__file__)),
+            },
+            "preference_csv": {
+                "schema_version": 2,
+                "fields": list(_HEADER),
+                "actions": ["choose_labels"],
             },
             "input_artifacts": artifacts,
             "settings": {
@@ -779,7 +831,7 @@ def export_duplicate_label_review(
         for index, entry in enumerate(entries):
             _publish(
                 output / entry["page_path"],
-                _group_page(index, entries, snapshot, image_map, labels, obs, findings, palette),
+                _group_page(index, entries, snapshot),
             )
 
         for entry in entries:
@@ -795,33 +847,20 @@ def export_duplicate_label_review(
                     raise OSError(f"Missing declared output: {relative}")
 
         _publish(decisions, _csv_row(_HEADER).encode("utf-8"))
-        body = "<p>View snapshot: " + snapshot + "</p><p>Manually edit preferences at: "
-        body += _text(decisions) + ". Require a reason; pending has an empty selection. "
-        body += "One active row per review/snapshot. Preferences do not certify labels.</p>"
-        body += _table(
-            [
-                ("Review ID", "Members", "Conflict", "Warnings", "Page"),
-                *(
-                    (
-                        entry["review"]["review_id"],
-                        len(entry["versions"]),
-                        entry["group"]["label_conflict"],
-                        len(entry["warnings"]),
-                        entry["page_path"],
-                    )
-                    for entry in entries
-                ),
-            ]
-        )
-        body += (
+        body = (
             "<ul>"
             + "".join(
-                f'<li><a href="{entry["page_path"]}">{_text(entry["review"]["review_id"])}</a></li>'
-                for entry in entries
+                f'<li><a href="{entry["page_path"]}">Grupo {index + 1}</a>'
+                f" · {len(entry['versions'])} versiones</li>"
+                for index, entry in enumerate(entries)
             )
             + "</ul>"
         )
-        _publish(output / "index.html", _document("Exact-duplicate label review", body))
+
+        if not entries:
+            body = "<p>No hay grupos para revisar.</p>"
+
+        _publish(output / "index.html", _document("Índice", body))
     except Exception as exc:
         raise RuntimeError(f"Incomplete viewer export at {output}: {exc}") from exc
 
