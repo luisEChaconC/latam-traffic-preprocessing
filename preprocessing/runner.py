@@ -1,0 +1,349 @@
+import json
+import logging
+import sys
+from dataclasses import asdict
+from importlib.metadata import version
+from pathlib import Path
+
+from .canonical import read_annotations
+from .configuration import load_datasets
+from .contracts import (
+    Annotation,
+    AnnotationObservation,
+    DuplicateCandidate,
+    DuplicateDecision,
+    FileInventory,
+    FormattingChange,
+    ImageDecision,
+    ImageRecord,
+    Issue,
+    ReviewItem,
+    SourceFile,
+    SourceInventory,
+)
+from .duplicates import (
+    compute_perceptual_hashes,
+    find_candidates,
+    phash_profile,
+    resolve_candidates,
+)
+from .inspection import inspect_images, inspect_sources
+from .manifest import build_manifest
+from .reporting import write_reports
+from .sources import freeze_sources
+from .storage import read_records, write_json, write_records
+
+_LOG = logging.getLogger(__name__)
+_TABLES = {
+    "source_files": SourceFile,
+    "master_manifest": ImageRecord,
+    "annotations_canonical": Annotation,
+    "observations": AnnotationObservation,
+    "issues": Issue,
+    "formatting_changes": FormattingChange,
+    "duplicate_candidates": DuplicateCandidate,
+    "duplicate_decisions": DuplicateDecision,
+    "image_decisions": ImageDecision,
+    "review_items": ReviewItem,
+}
+
+
+def _checkpoint(path, types, produce):
+    # Reuse whole stages only; incomplete generated files require manual cleanup.
+    if path.is_symlink():
+        raise ValueError(f"Stage directory cannot be a symlink: {path}")
+
+    complete = path / "complete.json"
+    marker = {"stage": path.name, "tables": list(types)}
+
+    if complete.exists():
+        if json.loads(complete.read_text(encoding="utf-8")) != marker:
+            raise ValueError(f"Malformed stage completion marker: {complete}")
+
+        _LOG.info("Reading completed stage %s", path.name)
+        return {
+            name: list(read_records(path / f"{name}.parquet", record_type))
+            for name, record_type in types.items()
+        }
+
+    if path.exists() and (not path.is_dir() or any(path.iterdir())):
+        raise ValueError(
+            f"Incomplete generated stage {path}. Move or remove only this incomplete stage "
+            "manually before resuming, or use a new run directory."
+        )
+
+    _LOG.info("Running whole stage %s", path.name)
+    path.mkdir(exist_ok=True)
+    result = produce()
+
+    if set(result) != set(types):
+        raise ValueError("Stage output does not match declared tables")
+
+    for name, record_type in types.items():
+        write_records(path / f"{name}.parquet", result[name], record_type)
+
+    write_json(complete, marker)
+    return result
+
+
+def _select(images, limit):
+    if limit is None or len(images) <= limit:
+        return images
+
+    groups = {}
+
+    for image in images:
+        groups.setdefault(image.original_split or "unknown", []).append(image)
+
+    selected = []
+    position = 0
+
+    while len(selected) < limit:
+        for name in sorted(groups):
+            if position < len(groups[name]) and len(selected) < limit:
+                selected.append(groups[name][position])
+
+        position += 1
+
+    return sorted(selected, key=lambda image: image.image_path)
+
+
+def run_inventory(
+    root: Path,
+    config: Path,
+    output: Path,
+    *,
+    resume: bool = False,
+    limit: int | None = None,
+    max_phash_distance: int | None = None,
+    max_candidates: int = 2_000_000,
+) -> dict:
+    # Resume assumes one writer and unchanged inputs/options/code/dependencies.
+    root = root.resolve(strict=True)
+    output = output.resolve()
+    datasets = load_datasets(config)
+
+    if not root.is_dir() or output.is_relative_to(root):
+        raise ValueError("Output must be outside the runtime source tree")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("Image limit must be a positive integer")
+    if max_phash_distance is not None and (
+        type(max_phash_distance) is not int or not 0 <= max_phash_distance <= 64
+    ):
+        raise ValueError("pHash threshold must be None or an integer between 0 and 64")
+    if type(max_candidates) is not int or max_candidates < 1:
+        raise ValueError("Candidate limit must be a positive integer")
+    if output.exists() and not resume:
+        raise FileExistsError(f"Fresh inventory requires a new output directory: {output}")
+
+    if resume:
+        request_path = output / "request.json"
+
+        if not request_path.is_file():
+            raise ValueError("Resume requires an existing inventory request")
+
+        request = json.loads(request_path.read_text(encoding="utf-8"))
+
+        if not isinstance(request, dict):
+            raise ValueError("Malformed inventory request")
+    else:
+        output.mkdir(parents=True)
+        request = {
+            "datasets": [asdict(dataset) for dataset in datasets],
+            "options": {
+                "root": str(root),
+                "limit_per_dataset": limit,
+                "phash_threshold": max_phash_distance,
+                "max_candidates": max_candidates,
+            },
+            "versions": {
+                "python": sys.version,
+                **{name: version(name) for name in ("Pillow", "pyarrow", "PyYAML", "ImageHash")},
+            },
+            "phash_profile": phash_profile() if max_phash_distance is not None else None,
+            "operational_assumptions": [
+                "One process per run directory.",
+                "Sources, configuration, options, code and dependencies stay unchanged on resume.",
+                "Not verified automatically; changes require a new run directory.",
+            ],
+        }
+        write_json(output / "request.json", request)
+
+    def freeze():
+        result = {"files": [], "issues": []}
+
+        for dataset in datasets:
+            inventory = freeze_sources(root, dataset.spec)
+            result["files"].extend(inventory.files)
+            result["issues"].extend(inventory.issues)
+
+        return result
+
+    frozen = _checkpoint(output / "01_sources", {"files": SourceFile, "issues": Issue}, freeze)
+
+    def manifest():
+        result = {"files": [], "images": [], "issues": list(frozen["issues"])}
+
+        for dataset in datasets:
+            files = [row for row in frozen["files"] if row.dataset_id == dataset.spec.dataset_id]
+            inventory = build_manifest(dataset.spec, FileInventory(files, []))
+            selected = _select(inventory.images, limit)
+            selected_ids = {image.image_id for image in selected}
+            result["files"].extend(inventory.files)
+            result["images"].extend(selected)
+            result["issues"].extend(
+                finding
+                for finding in inventory.issues
+                if finding.image_id is None or finding.image_id in selected_ids
+            )
+
+        return result
+
+    built = _checkpoint(
+        output / "02_manifest",
+        {"files": SourceFile, "images": ImageRecord, "issues": Issue},
+        manifest,
+    )
+
+    def inspect():
+        inventory = inspect_images(root, SourceInventory([], built["images"], []))
+
+        if max_phash_distance is None:
+            return {"images": inventory.images, "issues": inventory.issues}
+
+        images, findings = compute_perceptual_hashes(root, inventory.images)
+        return {"images": images, "issues": inventory.issues + findings}
+
+    inspected = _checkpoint(
+        output / "03_inspection", {"images": ImageRecord, "issues": Issue}, inspect
+    )
+    images = inspected["images"]
+
+    def canonicalize():
+        result = {"annotations": [], "observations": [], "issues": [], "formatting_changes": []}
+
+        for dataset in datasets:
+            selected = [image for image in images if image.dataset_id == dataset.spec.dataset_id]
+            canonical = read_annotations(root, dataset.spec, selected)
+            findings = inspect_sources(dataset.spec, SourceInventory([], selected, []), canonical)
+            result["annotations"].extend(canonical.annotations)
+            result["observations"].extend(canonical.observations)
+            result["issues"].extend(canonical.issues + findings)
+            result["formatting_changes"].extend(canonical.formatting_changes)
+
+        return result
+
+    canonical = _checkpoint(
+        output / "04_annotations",
+        {
+            "annotations": Annotation,
+            "observations": AnnotationObservation,
+            "issues": Issue,
+            "formatting_changes": FormattingChange,
+        },
+        canonicalize,
+    )
+
+    def duplicates():
+        candidates, findings = find_candidates(
+            root, images, max_phash_distance, max_candidates=max_candidates
+        )
+        decisions, actions, reviews = resolve_candidates(
+            [row for row in candidates if row.method == "sha256"], canonical["annotations"], []
+        )
+        return {
+            "duplicate_candidates": candidates,
+            "duplicate_decisions": decisions,
+            "image_decisions": actions,
+            "review_items": reviews,
+            "issues": findings,
+        }
+
+    duplicated = _checkpoint(
+        output / "05_duplicates",
+        {
+            key: _TABLES[key]
+            for key in (
+                "duplicate_candidates",
+                "duplicate_decisions",
+                "image_decisions",
+                "review_items",
+                "issues",
+            )
+        },
+        duplicates,
+    )
+    findings = built["issues"] + inspected["issues"] + canonical["issues"] + duplicated["issues"]
+    unique = {}
+
+    for finding in findings:
+        if finding.issue_id in unique and unique[finding.issue_id] != finding:
+            raise ValueError(f"Conflicting payload for issue ID {finding.issue_id}")
+
+        unique[finding.issue_id] = finding
+
+    tables = {
+        "source_files": built["files"],
+        "master_manifest": images,
+        "annotations_canonical": canonical["annotations"],
+        "observations": canonical["observations"],
+        "issues": sorted(unique.values(), key=lambda row: row.issue_id),
+        "formatting_changes": canonical["formatting_changes"],
+        **{key: rows for key, rows in duplicated.items() if key != "issues"},
+    }
+    final = _checkpoint(output / "06_result", _TABLES, lambda: tables)
+    completed = output / "run.json"
+
+    if completed.exists():
+        metadata = json.loads(completed.read_text(encoding="utf-8"))
+
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("state") != "complete"
+            or any(
+                type(metadata.get(key)) is not int for key in ("images", "annotations", "issues")
+            )
+            or not isinstance(metadata.get("scope"), str)
+        ):
+            raise ValueError(f"Malformed final completion marker: {completed}")
+
+        return metadata
+
+    reports = output / "reports"
+
+    if reports.exists() or reports.is_symlink():
+        raise ValueError(
+            f"Incomplete generated reports {reports}. Move or remove only these partial reports "
+            "manually before resuming, or use a new run directory."
+        )
+
+    metadata = {
+        "state": "complete",
+        "images": len(final["master_manifest"]),
+        "annotations": len(final["annotations_canonical"]),
+        "issues": len(final["issues"]),
+        "scope": "all images under configured image directories"
+        if limit is None
+        else f"pilot: at most {limit} images per dataset",
+        "request": request,
+        "phash_threshold": max_phash_distance,
+        "phash_profile": request.get("phash_profile"),
+        "coverage": {
+            "selected_images": len(final["master_manifest"]),
+            "configured_datasets": [dataset.spec.dataset_id for dataset in datasets],
+            "phash_requested": max_phash_distance is not None,
+            "phash_values": sum(row.perceptual_hash is not None for row in images),
+        },
+        "completion_meaning": (
+            "All required module calls and writes returned successfully; no separate audit."
+        ),
+    }
+    write_reports(
+        reports,
+        [dataset.spec for dataset in datasets],
+        final,
+        metadata,
+        dataset_metadata={dataset.spec.dataset_id: dataset.metadata for dataset in datasets},
+    )
+    write_json(completed, metadata)
+    return metadata
