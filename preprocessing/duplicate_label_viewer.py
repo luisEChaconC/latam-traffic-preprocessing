@@ -52,10 +52,12 @@ _CSS = (
     ".version{flex:0 0 auto}img{display:block;max-width:100%;height:auto}"
     ".preview{display:flex;align-items:flex-start;background:#eee}"
     ".warning{background:#fff0ce;padding:12px;overflow-wrap:anywhere}"
-    "textarea{box-sizing:border-box;width:100%;padding:10px;margin:8px 0;"
-    "font:13px monospace;min-height:10em;resize:vertical;white-space:pre-wrap;"
-    "overflow-wrap:anywhere}"
-    "label{display:block;margin-top:16px}li{margin:12px 0}"
+    "button{font:inherit;cursor:pointer;padding:9px 14px;border:1px solid #07589c;"
+    "border-radius:4px;background:white;color:#07589c}"
+    "button[aria-pressed=true]{background:#07589c;color:white}"
+    "button:focus-visible{outline:3px solid #c17400;outline-offset:2px}"
+    ".choose{background:#07589c;color:white}.choose[aria-pressed=true]{background:#163d26}"
+    "li{margin:12px 0}.toolbar{margin-bottom:22px}"
 )
 
 
@@ -321,7 +323,7 @@ def _document(title, body):
         '<!doctype html><html lang="es"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{_text(title)}</title><style>{_CSS}</style><body>"
-        f"<h1>{_text(title)}</h1>{body}</body></html>"
+        f'<h1 id="page-title">{_text(title)}</h1>{body}</body></html>'
     ).encode()
 
 
@@ -502,7 +504,7 @@ def _prepare_group(
             warnings.append("No verified decodable visual base; selection blocked.")
 
         versions = []
-        group_path = f"groups/g{number:06d}.html"
+        group_path = "index.html"
         preview_dir = output / f"previews/g{number:06d}"
         preview_dir.mkdir(parents=True)
 
@@ -662,23 +664,92 @@ def _prepare_group(
             base.close()
 
 
+_SCRIPT = r"""
+(() => {
+    const data = JSON.parse(document.getElementById("review-data").textContent);
+    const selections = new Map();
+    const panels = Array.from(document.querySelectorAll(".group"));
+    const overview = document.getElementById("overview");
+    const downloadButton = document.getElementById("download");
+
+    function show(index) {
+        const active = Number.isInteger(index) && index >= 0 && index < panels.length;
+        panels.forEach((panel, i) => { panel.hidden = !active || i !== index; });
+        overview.hidden = active;
+        const title = active ? `Grupo ${index + 1} de ${panels.length}` : "Índice";
+        document.getElementById("page-title").textContent = title;
+        document.title = title;
+        document.querySelectorAll("[data-choose]").forEach(button => {
+            const selected = selections.get(Number(button.dataset.group));
+            button.setAttribute("aria-pressed", String(selected === Number(button.dataset.choose)));
+        });
+        downloadButton.textContent = `Descargar selecciones (${selections.size})`;
+        window.scrollTo(0, 0);
+    }
+
+    function choose(groupIndex, versionIndex) {
+        if (!Number.isInteger(groupIndex) || !Number.isInteger(versionIndex)) return;
+        const group = data.groups[groupIndex];
+        if (!group || !group.versions[versionIndex]) return;
+        selections.set(groupIndex, versionIndex);
+        show(groupIndex + 1);
+    }
+
+    function csvCell(value) {
+        return /[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+    }
+
+    function download() {
+        const rows = [data.header];
+        data.groups.forEach((group, index) => {
+            const member = group.versions[selections.get(index)];
+            if (member) rows.push([...group.prefix, "choose_labels", member]);
+        });
+        const csv = rows.map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+        const url = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = data.filename;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    document.addEventListener("click", event => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        if (button === downloadButton) download();
+        else if (button.hasAttribute("data-open")) show(Number(button.dataset.open));
+        else if (button.hasAttribute("data-choose")) {
+            choose(Number(button.dataset.group), Number(button.dataset.choose));
+        } else if (button.hasAttribute("data-skip")) {
+            const index = Number(button.dataset.skip);
+            selections.delete(index);
+            show(index + 1);
+        }
+    });
+    document.getElementById("viewer").hidden = false;
+    show(-1);
+})();
+"""
+
+
 def _navigation(index, entries):
-    links = []
+    buttons = []
 
-    for label, position in (("Anterior", index - 1), ("Siguiente", index + 1)):
-        if 0 <= position < len(entries):
-            filename = Path(entries[position]["page_path"]).name
-            links.append(f'<a href="{filename}">{label}</a>')
+    if index:
+        buttons.append(f'<button type="button" data-open="{index - 1}">Anterior</button>')
 
-    links.append('<a href="../index.html">Índice</a>')
-    return "<nav>" + "".join(links) + "</nav>"
+    buttons.append(f'<button type="button" data-skip="{index}">Siguiente sin elegir</button>')
+    buttons.append('<button type="button" data-open="-1">Índice</button>')
+    return "<nav>" + "".join(buttons) + "</nav>"
 
 
-def _group_page(index, entries, snapshot):
+def _group_view(index, entries):
     entry = entries[index]
-    review = entry["review"]
     nav = _navigation(index, entries)
-    body = nav + "<p>Copia la fila de la versión elegida al CSV.</p>"
+    body = f'<section class="group" id="group-{index + 1:06d}" hidden>' + nav
     body += "".join(
         '<p class="warning">' + _text(problem) + "</p>" for problem in entry["problems"]
     )
@@ -690,33 +761,83 @@ def _group_page(index, entries, snapshot):
         )
 
     body += '<div class="versions">'
-    prefix = [review["review_id"], review["subject_ref"], review["base_artifact_ref"], snapshot]
     preview_width, preview_height = entry["preview_size"] or (640, 240)
 
-    for i, version in enumerate(entry["versions"], 1):
-        name = _version_name(i)
+    for i, version in enumerate(entry["versions"]):
+        name = _version_name(i + 1)
         body += f'<section class="version" style="width:{max(320, preview_width)}px">'
         body += f'<h2>{name}</h2><div class="preview" style="height:{preview_height}px">'
 
         if version["preview_path"]:
-            body += f'<img loading="lazy" src="../{version["preview_path"]}" alt="{name}">'
+            body += f'<img loading="lazy" src="{version["preview_path"]}" alt="{name}">'
         else:
             body += '<p class="warning">Imagen no disponible.</p>'
 
         body += f"</div><p>{version['supplied_count']} objetos</p>"
 
         if version["choose_labels"]:
-            row = _csv_row([*prefix, "choose_labels", version["image_id"]]).rstrip("\r\n")
-            body += f'<label for="selection-{i}">Fila CSV para copiar</label>'
-            body += f'<textarea id="selection-{i}" readonly rows="6" spellcheck="false" '
-            body += f'aria-label="Fila CSV de {name}">{_text(row)}</textarea>'
+            body += (
+                f'<button type="button" class="choose" data-group="{index}" '
+                f'data-choose="{i}" aria-pressed="false">Elegir esta versión</button>'
+            )
 
         body += "".join(
             '<p class="warning">' + _text(problem) + "</p>" for problem in version["problems"]
         )
         body += "</section>"
 
-    return _document(f"Grupo {index + 1} de {len(entries)}", body + "</div>" + nav)
+    return body + "</div>" + nav + "</section>"
+
+
+def _viewer_page(entries, snapshot, filename):
+    data = {
+        "header": list(_HEADER),
+        "filename": filename,
+        "groups": [
+            {
+                "prefix": [
+                    entry["review"]["review_id"],
+                    entry["review"]["subject_ref"],
+                    entry["review"]["base_artifact_ref"],
+                    snapshot,
+                ],
+                "versions": [
+                    version["image_id"] if version["choose_labels"] else None
+                    for version in entry["versions"]
+                ],
+            }
+            for entry in entries
+        ],
+    }
+    # JSON is data, never executable source; escape the HTML script terminator and separators.
+    payload = (
+        json.dumps(data, ensure_ascii=True)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+    body = (
+        "<noscript><p>Activa JavaScript para elegir y descargar las selecciones.</p></noscript>"
+        '<main id="viewer" hidden><div class="toolbar">'
+        '<p class="warning">Las selecciones se conservan durante esta sesión. '
+        "Descarga el CSV antes de cerrar o recargar.</p>"
+        '<button type="button" id="download">Descargar selecciones</button></div>'
+        '<section id="overview"><ul>'
+    )
+    body += "".join(
+        f'<li><button type="button" data-open="{index}">Grupo {index + 1}</button>'
+        f" · {len(entry['versions'])} versiones</li>"
+        for index, entry in enumerate(entries)
+    )
+    body += "</ul>"
+
+    if not entries:
+        body += "<p>No hay grupos para revisar.</p>"
+
+    body += "</section>" + "".join(_group_view(i, entries) for i in range(len(entries)))
+    body += '</main><script type="application/json" id="review-data">' + payload + "</script>"
+    body += "<script>" + _SCRIPT + "</script>"
+    return _document("Índice", body)
 
 
 def export_duplicate_label_review(
@@ -776,7 +897,6 @@ def export_duplicate_label_review(
     )
     palette = {key: "#" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:6] for key in keys}
     output.mkdir()
-    (output / "groups").mkdir()
     (output / "previews").mkdir()
 
     try:
@@ -803,13 +923,15 @@ def export_duplicate_label_review(
         manifest = {
             "schema_version": 1,
             "generator": {
-                "version": "duplicate-label-viewer-v2",
+                "version": "duplicate-label-viewer-v3",
                 "source_sha256": _sha(Path(__file__)),
             },
             "preference_csv": {
                 "schema_version": 2,
                 "fields": list(_HEADER),
                 "actions": ["choose_labels"],
+                "download_filename": decisions.name,
+                "storage": "in-memory document session; reload clears selections",
             },
             "input_artifacts": artifacts,
             "settings": {
@@ -828,39 +950,14 @@ def export_duplicate_label_review(
         write_json(output / "bundle.json", manifest)
         snapshot = _sha(output / "bundle.json")
 
-        for index, entry in enumerate(entries):
-            _publish(
-                output / entry["page_path"],
-                _group_page(index, entries, snapshot),
-            )
-
         for entry in entries:
-            for relative in [
-                entry["page_path"],
-                *(
-                    version["preview_path"]
-                    for version in entry["versions"]
-                    if version["preview_path"]
-                ),
-            ]:
-                if not (output / relative).is_file():
-                    raise OSError(f"Missing declared output: {relative}")
+            for version in entry["versions"]:
+                if version["preview_path"] and not (output / version["preview_path"]).is_file():
+                    raise OSError(f"Missing declared preview: {version['preview_path']}")
 
+        page = _viewer_page(entries, snapshot, decisions.name)
         _publish(decisions, _csv_row(_HEADER).encode("utf-8"))
-        body = (
-            "<ul>"
-            + "".join(
-                f'<li><a href="{entry["page_path"]}">Grupo {index + 1}</a>'
-                f" · {len(entry['versions'])} versiones</li>"
-                for index, entry in enumerate(entries)
-            )
-            + "</ul>"
-        )
-
-        if not entries:
-            body = "<p>No hay grupos para revisar.</p>"
-
-        _publish(output / "index.html", _document("Índice", body))
+        _publish(output / "index.html", page)
     except Exception as exc:
         raise RuntimeError(f"Incomplete viewer export at {output}: {exc}") from exc
 
