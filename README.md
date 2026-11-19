@@ -21,7 +21,7 @@ python -m preprocessing.cli \
 python -m preprocessing.cli \
   --root /path/to/test-datasets \
   --config config/inventory-test-datasets.yaml \
-  --output /path/outside/sources/reports/full
+  --output /path/outside/sources/reports/full --phash-distance 2
 ```
 
 The installed `latam-inventory` entry point accepts the same arguments. Config
@@ -37,6 +37,9 @@ partitions. Freezing still hashes every source file so selection retains source
 provenance; pilot image-specific findings refer only to selected images. The
 default pHash threshold is 4 of 64 bits, inclusive, an operational candidate
 parameter rather than a curation decision. Change it with `--phash-distance`.
+For the supplied full selection use 2: threshold 4 produces 2,503,459 pairs,
+exceeding the default two-million safety cap; threshold 2 produces 763,520 pairs.
+This changes the declared candidate definition, never silently truncates it.
 ImageHash 4.3.2 and all effective dependency versions/preparation settings are
 recorded in `request.json`. Search uses an exact disjoint-block Hamming index.
 No similarity is treated as transitive or as scene membership. A safety limit
@@ -59,7 +62,7 @@ root/config/options and `--resume`:
 ```bash
 python -m preprocessing.cli --root /path/to/test-datasets \
   --config config/inventory-test-datasets.yaml \
-  --output /path/outside/sources/reports/full --resume
+  --output /path/outside/sources/reports/full --phash-distance 2 --resume
 ```
 
 Code, configuration, dependency or source path/stat changes reject reuse. Completed
