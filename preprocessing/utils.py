@@ -10,7 +10,7 @@ def stable_id(*parts: str | int) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def relative_path(value: str) -> str:
+def normalize_relative_path(value: str) -> str:
     # Normalize a safe relative path, allowing a dataset root of dot.
     if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
         raise ValueError(f"Invalid source-relative path: {value!r}")
@@ -21,6 +21,9 @@ def relative_path(value: str) -> str:
         raise ValueError(f"Unsafe source-relative path: {value!r}")
 
     return path.as_posix()
+
+
+relative_path = normalize_relative_path
 
 
 def source_path(root: Path, relative: str) -> Path:
