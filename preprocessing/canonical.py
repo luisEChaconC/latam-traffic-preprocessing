@@ -16,7 +16,9 @@ from .contracts import (
 from .utils import relative_path, source_path, stable_id
 
 
-def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -> CanonicalResult:
+def read_annotations(
+    root: Path, spec: DatasetSpec, images: list[ImageRecord], *, report_orphans: bool = False
+) -> CanonicalResult:
     # Read associated labels in order, preserving uncertain counts and source evidence.
     base = root.resolve(strict=True)
 
@@ -26,7 +28,18 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
     if not spec.annotation_format.strip():
         raise ValueError("Annotation format must not be empty")
 
+    ids = [image.image_id for image in images]
+
+    if len(ids) != len(set(ids)) or any(image.dataset_id != spec.dataset_id for image in images):
+        raise ValueError("Invalid or duplicate image identity")
+
+    if spec.annotation_format.strip().casefold() == "mio_tcd_csv":
+        from .mio import read_mio_annotations
+
+        return read_mio_annotations(base, spec, images, report_orphans=report_orphans)
+
     paths: dict[str, Path] = {}
+    path_errors: dict[str, str] = {}
     owners: Counter[Path] = Counter()
     ids: set[str] = set()
 
@@ -40,9 +53,12 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
             if relative_path(ref) != ref:
                 raise ValueError(f"Annotation reference must be normalized: {ref!r}")
 
-            paths[ref] = source_path(base, ref)
+            try:
+                paths[ref] = source_path(base, ref)
+            except (ValueError, OSError) as exc:
+                path_errors[ref] = str(exc)
 
-        owners.update({paths[ref] for ref in image.annotation_refs})
+        owners.update({paths[ref] for ref in image.annotation_refs if ref in paths})
 
     result = CanonicalResult([], [], [], [])
 
@@ -92,10 +108,15 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
         ambiguous = (
             image.association_state.strip().casefold() == "ambiguous"
             or len(image.annotation_refs) != 1
-            or any(owners[paths[ref]] > 1 for ref in image.annotation_refs)
+            or any(owners[paths[ref]] > 1 for ref in image.annotation_refs if ref in paths)
         )
 
         for ref in image.annotation_refs:
+            if ref in path_errors:
+                observation(ref, "invalid", "unknown")
+                finding("unreadable_annotation", ref, path_errors[ref])
+                continue
+
             if spec.annotation_format.strip().casefold() != "yolo_bbox":
                 observation(ref, "unsupported", "unknown")
                 finding(
