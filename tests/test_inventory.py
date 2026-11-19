@@ -237,7 +237,7 @@ def test_phash_index_matches_exhaustive_hamming(radius):
     images = [
         image_record(f"{i:03}", perceptual_hash=f"{bits:016x}") for i, bits in enumerate(values)
     ]
-    candidates, _ = find_candidates(Path("unused"), images, radius, include_phash=True)
+    candidates, _ = find_candidates(Path("unused"), images, radius)
     found = {
         (row.left_image_id, row.right_image_id, row.distance)
         for row in candidates
@@ -257,7 +257,7 @@ def test_phash_nontransitivity_and_unreadable_images(tmp_path):
         image_record("b", perceptual_hash="0" * 15 + "1"),
         image_record("c", perceptual_hash="0" * 15 + "3"),
     ]
-    candidates, _ = find_candidates(tmp_path, images, 1, include_phash=True)
+    candidates, _ = find_candidates(tmp_path, images, 1)
     assert {
         (row.left_image_id, row.right_image_id) for row in candidates if row.method == "phash"
     } == {("a", "b"), ("b", "c")}
@@ -265,7 +265,7 @@ def test_phash_nontransitivity_and_unreadable_images(tmp_path):
     assert hashed[0].perceptual_hash is None
 
     with pytest.raises(ValueError, match="limit"):
-        find_candidates(tmp_path, images, 64, include_phash=True, max_candidates=1)
+        find_candidates(tmp_path, images, 64, max_candidates=1)
 
 
 @pytest.mark.parametrize(
