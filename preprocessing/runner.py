@@ -1,6 +1,7 @@
 import json
 import logging
 import sys
+from collections import Counter
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
@@ -17,6 +18,7 @@ from .contracts import (
     ImageDecision,
     ImageRecord,
     Issue,
+    MappingAction,
     ReviewItem,
     SourceFile,
     SourceInventory,
@@ -29,6 +31,7 @@ from .duplicates import (
 )
 from .inspection import inspect_images, inspect_sources
 from .manifest import build_manifest
+from .mapping import apply_mapping, load_rules, load_taxonomy
 from .reporting import write_reports
 from .sources import freeze_sources
 from .storage import read_records, write_json, write_records
@@ -117,8 +120,13 @@ def run_inventory(
     limit: int | None = None,
     max_phash_distance: int | None = None,
     max_candidates: int = 2_000_000,
+    taxonomy: Path | None = None,
+    mapping_rules: Path | None = None,
 ) -> dict:
     # Resume assumes one writer and unchanged inputs/options/code/dependencies.
+    if (taxonomy is None) != (mapping_rules is None):
+        raise ValueError("Supply both taxonomy and mapping-rule files, or neither")
+
     root = root.resolve(strict=True)
     output = output.resolve()
     datasets = load_datasets(config)
@@ -133,6 +141,22 @@ def run_inventory(
         raise ValueError("pHash threshold must be None or an integer between 0 and 64")
     if type(max_candidates) is not int or max_candidates < 1:
         raise ValueError("Candidate limit must be a positive integer")
+    target_taxonomy = load_taxonomy(taxonomy) if taxonomy is not None else None
+    rules = (
+        load_rules(mapping_rules, [dataset.spec for dataset in datasets], target_taxonomy)
+        if mapping_rules is not None
+        else []
+    )
+    mapping_info = {"enabled": target_taxonomy is not None}
+
+    if target_taxonomy is not None:
+        mapping_info.update(
+            taxonomy_path=str(taxonomy.resolve()),
+            rules_path=str(mapping_rules.resolve()),
+            taxonomy=[{"id": key, "name": value} for key, value in target_taxonomy.items()],
+            rules=[{**asdict(rule), "action": rule.action.value} for rule in rules],
+        )
+
     if output.exists() and not resume:
         raise FileExistsError(f"Fresh inventory requires a new output directory: {output}")
 
@@ -150,6 +174,7 @@ def run_inventory(
         output.mkdir(parents=True)
         request = {
             "datasets": [asdict(dataset) for dataset in datasets],
+            "mapping": mapping_info,
             "options": {
                 "root": str(root),
                 "limit_per_dataset": limit,
@@ -163,7 +188,8 @@ def run_inventory(
             "phash_profile": phash_profile() if max_phash_distance is not None else None,
             "operational_assumptions": [
                 "One process per run directory.",
-                "Sources, configuration, options, code and dependencies stay unchanged on resume.",
+                "Sources, configuration, taxonomy/rules, options, code and dependencies "
+                "stay unchanged on resume.",
                 "Not verified automatically; changes require a new run directory.",
             ],
         }
@@ -244,6 +270,56 @@ def run_inventory(
         canonicalize,
     )
 
+    mapped = None
+
+    if target_taxonomy is not None:
+
+        def map_annotations():
+            result = {"annotations_mapped": [], "issues": []}
+            owners = {image.image_id: image.dataset_id for image in images}
+
+            specs = {dataset.spec.dataset_id: dataset.spec for dataset in datasets}
+
+            for row in canonical["annotations"]:
+                spec = specs[owners[row.image_id]]
+
+                if row.raw_class_id not in spec.classes or (
+                    row.raw_class_name is not None
+                    and row.raw_class_name != spec.classes[row.raw_class_id]
+                ):
+                    raise ValueError(
+                        f"Dataset {spec.dataset_id!r}, annotation {row.annotation_id!r}: "
+                        f"undeclared source class {row.raw_class_id!r}/{row.raw_class_name!r}"
+                    )
+
+            for dataset in datasets:
+                spec = dataset.spec
+                selected = [
+                    row
+                    for row in canonical["annotations"]
+                    if owners[row.image_id] == spec.dataset_id
+                ]
+
+                annotations, findings = apply_mapping(spec, selected, rules, target_taxonomy)
+
+                for row in annotations:
+                    if row.mapping_action == MappingAction.UNMAPPED:
+                        raise ValueError(
+                            f"Dataset {spec.dataset_id!r}, class {row.raw_class_id!r}: "
+                            "mapping produced an UNMAPPED annotation"
+                        )
+
+                result["annotations_mapped"].extend(annotations)
+                result["issues"].extend(findings)
+
+            return result
+
+        mapped = _checkpoint(
+            output / "04_mapping",
+            {"annotations_mapped": Annotation, "issues": Issue},
+            map_annotations,
+        )
+
     def duplicates():
         candidates, findings = find_candidates(
             root, images, max_phash_distance, max_candidates=max_candidates
@@ -274,6 +350,9 @@ def run_inventory(
         duplicates,
     )
     findings = built["issues"] + inspected["issues"] + canonical["issues"] + duplicated["issues"]
+    if mapped is not None:
+        findings += mapped["issues"]
+
     unique = {}
 
     for finding in findings:
@@ -291,7 +370,13 @@ def run_inventory(
         "formatting_changes": canonical["formatting_changes"],
         **{key: rows for key, rows in duplicated.items() if key != "issues"},
     }
-    final = _checkpoint(output / "06_result", _TABLES, lambda: tables)
+    table_types = dict(_TABLES)
+
+    if mapped is not None:
+        tables["annotations_mapped"] = mapped["annotations_mapped"]
+        table_types["annotations_mapped"] = Annotation
+
+    final = _checkpoint(output / "06_result", table_types, lambda: tables)
     completed = output / "run.json"
 
     if completed.exists():
@@ -326,6 +411,7 @@ def run_inventory(
         if limit is None
         else f"pilot: at most {limit} images per dataset",
         "request": request,
+        "mapping": mapping_info,
         "phash_threshold": max_phash_distance,
         "phash_profile": request.get("phash_profile"),
         "coverage": {
@@ -345,5 +431,29 @@ def run_inventory(
         metadata,
         dataset_metadata={dataset.spec.dataset_id: dataset.metadata for dataset in datasets},
     )
+    if mapped is not None:
+        annotations = final["annotations_mapped"]
+        targets = Counter(row.target_class for row in annotations if row.target_class is not None)
+        write_json(
+            reports / "mapping_summary.json",
+            {
+                "enabled": True,
+                "canonical_annotations": len(final["annotations_canonical"]),
+                "mapped_annotation_records": len(annotations),
+                "counts_by_action": {
+                    action.value: sum(row.mapping_action == action for row in annotations)
+                    for action in MappingAction
+                    if action != MappingAction.UNMAPPED
+                },
+                "targets": [
+                    {"target_class": name, "annotations": count}
+                    for name, count in sorted(targets.items())
+                ],
+                "interpretation": (
+                    "All actions retain records; inventory reports count original raw classes."
+                ),
+            },
+        )
+
     write_json(completed, metadata)
     return metadata

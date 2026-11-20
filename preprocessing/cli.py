@@ -10,7 +10,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Read-only inventory with whole-stage checkpoints",
         epilog=(
-            "Resume requires one process and unchanged sources/config/options/code/dependencies. "
+            "Resume requires one process and unchanged sources/config, taxonomy/rules, "
+            "options/code/dependencies. "
             "These conditions are not checked automatically; changes require a new run directory."
         ),
     )
@@ -22,6 +23,8 @@ def main(argv=None):
     inventory.add_argument("--config", required=True, type=Path)
     inventory.add_argument("--output", required=True, type=Path)
     inventory.add_argument("--resume", action="store_true")
+    inventory.add_argument("--taxonomy", type=Path)
+    inventory.add_argument("--mapping-rules", type=Path)
     inventory.add_argument(
         "--limit", type=int, help="Pilot limit per dataset, stratified by original split"
     )
@@ -36,6 +39,8 @@ def main(argv=None):
             args.config,
             args.output,
             resume=args.resume,
+            taxonomy=args.taxonomy,
+            mapping_rules=args.mapping_rules,
             limit=args.limit,
             max_phash_distance=args.phash_distance,
             max_candidates=args.max_candidates,
