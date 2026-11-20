@@ -6,10 +6,37 @@ import yaml
 
 from .contracts import Annotation, ClassRule, DatasetSpec, Issue, MappingAction, issue
 
+
+class _UniqueLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        result = {}
+
+        for key, value in self.construct_pairs(node, deep=deep):
+            if key in result:
+                raise ValueError(f"Duplicate mapping key {key!r} at {node.start_mark}")
+
+            result[key] = value
+
+        return result
+
+
+def _read_yaml(path):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            return yaml.load(stream, Loader=_UniqueLoader)
+    except (yaml.YAMLError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid taxonomy/rules file {path}: {exc}") from exc
+
+
 def load_taxonomy(path: Path) -> dict[int, str]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = _read_yaml(path)
     
-    if not isinstance(data, Mapping) or data.get("version") != 1:
+    if (
+        not isinstance(data, Mapping)
+        or type(data.get("version")) is not int
+        or data["version"] != 1
+    ):
         raise ValueError("Taxonomy file must be a version 1 YAML mapping")
 
     classes = data.get("classes")
@@ -35,14 +62,21 @@ def load_rules(
     path: Path, datasets: list[DatasetSpec], taxonomy: dict[int, str]
 ) -> list[ClassRule]:
     # Load class rules and check that the original and final classes exist.
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = _read_yaml(path)
 
-    if not isinstance(data, Mapping) or data.get("version") != 1:
+    if (
+        not isinstance(data, Mapping)
+        or type(data.get("version")) is not int
+        or data["version"] != 1
+    ):
         raise ValueError("Class mapping file must be a version 1 YAML mapping")
 
     configured_datasets = data.get("datasets")
     if not isinstance(configured_datasets, Mapping):
         raise ValueError("Class mapping file must define a 'datasets' mapping")
+
+    if any(type(dataset_id) is not str for dataset_id in configured_datasets):
+        raise ValueError("Mapping dataset IDs must be strings")
 
     datasets_by_id = {dataset.dataset_id: dataset for dataset in datasets}
     if len(datasets_by_id) != len(datasets):
@@ -54,6 +88,11 @@ def load_rules(
         raise ValueError(
             f"Mapping references unknown datasets: {sorted(unknown_datasets)}"
         )
+
+    missing_datasets = set(datasets_by_id) - set(configured_datasets)
+
+    if missing_datasets:
+        raise ValueError(f"Datasets without mapping rules: {sorted(missing_datasets)}")
 
     taxonomy_names = set(taxonomy.values())
     rules: list[ClassRule] = []
@@ -108,6 +147,11 @@ def load_rules(
                     f"Unsupported action {action_value!r} for {dataset_id!r}, "
                     f"class {raw_class_key!r}"
                 ) from exc
+
+            if action == MappingAction.UNMAPPED:
+                raise ValueError(
+                    f"Explicit action required for dataset {dataset_id!r}, class {raw_class_key!r}"
+                )
 
             target_class = rule_data.get("target_class")
             reason = rule_data.get("reason")
