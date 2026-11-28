@@ -541,6 +541,10 @@ def run_provisional_pipeline(
         or any(row.action not in ("retain", "hold", "exclude") for row in decisions)
     ):
         raise ValueError("Selection decisions must uniquely cover the complete manifest")
+    if not retained:
+        raise ValueError(
+            "Provisional pipeline requires at least one retained image; selection is empty"
+        )
 
     candidate_ref = selection["input_artifacts"]["candidates"]
     candidate_path = Path(candidate_ref["path"])
@@ -613,6 +617,30 @@ def run_provisional_pipeline(
         if len(sides) > 1:
             raise ValueError("A known exact-duplicate group crosses provisional splits")
 
+    fractions = {
+        "train": config.train_fraction,
+        "val": config.val_fraction,
+        "test": config.test_fraction,
+    }
+    split_counts = {
+        name: sum(value == name for value in assignment_by_id.values())
+        for name in ("train", "val", "test")
+    }
+    empty_requested = [
+        name for name in ("train", "val", "test") if fractions[name] > 0 and split_counts[name] == 0
+    ]
+
+    if empty_requested:
+        empty_details = ", ".join(
+            f"{name} (fraction={fractions[name]})" for name in empty_requested
+        )
+        raise ValueError(
+            f"Requested positive-fraction partitions are empty: {empty_details}; "
+            f"fractions={fractions}; counts={split_counts}. "
+            "Adjust the split configuration manually; assignments and duplicate groups "
+            "were not changed."
+        )
+
     write_json(
         split_dir / "complete.json",
         {
@@ -620,10 +648,7 @@ def run_provisional_pipeline(
             "assignment_count": len(saved_assignments),
             "assignment_sha256": _file_digest(assignment_path),
             "config_sha256": _file_digest(split_dir / "split_config.json"),
-            "split_counts": {
-                name: sum(value == name for value in assignment_by_id.values())
-                for name in ("train", "val", "test")
-            },
+            "split_counts": split_counts,
         },
     )
     export_path = export_yolo(
