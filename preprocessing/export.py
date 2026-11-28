@@ -389,7 +389,7 @@ def export_yolo(
         )
         label_output = output / "labels" / f"{image_id}.txt"
         _write_file(label_output, label_content.encode("utf-8"))
-        split_lists[split].append(f"images/{name}")
+        split_lists[split].append(f"./images/{name}")
         counts[split] += 1
         reverse_map.append(
             {
@@ -408,7 +408,6 @@ def export_yolo(
         _write_file(output / f"{name}.txt", ("\n".join(paths) + ("\n" if paths else "")).encode())
 
     data_yaml = {
-        "path": ".",
         "train": "train.txt",
         "val": "val.txt",
         "test": "test.txt",
@@ -455,12 +454,18 @@ def export_yolo(
         written_labels.add(image_id)
 
     listed_images = []
+    expected_paths = {f"./images/{image_names[image_id]}" for image_id in retained}
 
     for name in split_lists:
-        rows = (output / f"{name}.txt").read_text(encoding="utf-8").splitlines()
+        list_path = output / f"{name}.txt"
+        rows = list_path.read_text(encoding="utf-8").splitlines()
 
         if len(rows) != len(set(rows)) or any(
-            Path(row).is_absolute() or ".." in Path(row).parts for row in rows
+            not row.startswith("./")
+            or Path(row).is_absolute()
+            or ".." in Path(row).parts
+            or not (list_path.parent / row).is_file()
+            for row in rows
         ):
             raise ValueError(f"Invalid or duplicate entries in {name}.txt")
         listed_images.extend(rows)
@@ -471,8 +476,6 @@ def export_yolo(
         or written_labels != retained
     ):
         raise ValueError("Export split lists, image pairs and retained selection do not match")
-
-    expected_paths = {f"images/{image_names[image_id]}" for image_id in retained}
 
     if set(listed_images) != expected_paths:
         raise ValueError("Export split lists do not cover the retained images exactly")
@@ -509,6 +512,10 @@ def export_yolo(
         "split_method": split_method,
         "deferred_stages": ["scene_grouping", "negative_identification", "motorcycle_correction"],
         "copy_images": copy_images,
+        "path_resolution": {
+            "dataset_root": "directory containing data.yaml",
+            "image_list_entries": "relative to their train/val/test text file",
+        },
         "geometry_tolerance_pixels": _GEOMETRY_TOLERANCE_PIXELS,
         "image_count": len(retained),
         "annotation_count": exported_annotations,
