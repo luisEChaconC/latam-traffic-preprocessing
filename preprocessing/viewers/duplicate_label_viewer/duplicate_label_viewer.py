@@ -27,7 +27,7 @@ from ...storage import write_json
 from ...utils import source_path
 from ...validation import valid_box, valid_dimensions
 
-_HEADER = (
+PREFERENCE_CSV_FIELDS = (
     "review_id",
     "subject_ref",
     "base_artifact_ref",
@@ -35,7 +35,7 @@ _HEADER = (
     "action",
     "selected_label_image_id",
 )
-_ROLES = {
+REVIEW_RECORD_TYPES = {
     "candidates": DuplicateCandidate,
     "groups": DuplicateDecision,
     "review_items": ReviewItem,
@@ -97,8 +97,8 @@ def _records(rows, kind, identity=None):
     return indexed
 
 
-def _provenance(artifacts):
-    if type(artifacts) is not dict or not _ROLES.keys() <= artifacts.keys():
+def validate_review_artifacts(artifacts):
+    if type(artifacts) is not dict or not REVIEW_RECORD_TYPES.keys() <= artifacts.keys():
         raise ValueError("All seven input artifact roles are required")
 
     result = {}
@@ -117,7 +117,10 @@ def _provenance(artifacts):
             raise ValueError(f"Invalid artifact descriptor: {role!r}")
         if not re.fullmatch(r"[a-fA-F0-9]{64}", descriptor["sha256"]):
             raise ValueError(f"Invalid artifact digest: {role}")
-        if role in _ROLES and descriptor["record_type"] != _ROLES[role].__name__:
+        if (
+            role in REVIEW_RECORD_TYPES
+            and descriptor["record_type"] != REVIEW_RECORD_TYPES[role].__name__
+        ):
             raise ValueError(f"Artifact record type mismatch: {role}")
 
         path = Path(descriptor["path"]).resolve(strict=True)
@@ -142,7 +145,9 @@ def _source_base(ref, known):
     return match[1] if match and match[1] in known else None
 
 
-def _validate(candidates, groups, review_items, images, annotations, observations, issues):
+def validate_review_records(
+    candidates, groups, review_items, images, annotations, observations, issues
+):
     image_map = _records(images, ImageRecord, "image_id")
     annotation_map = _records(annotations, Annotation, "annotation_id")
     _records(groups, DuplicateDecision, "decision_id")
@@ -424,6 +429,32 @@ def _version_problems(
     return problems
 
 
+def label_version_eligible(
+    image: ImageRecord,
+    annotations: list[Annotation],
+    observations: list[AnnotationObservation],
+    issues: list[Issue],
+    *,
+    hashes_verified: bool,
+    has_visual_base: bool,
+) -> bool:
+    # Share the viewer's preference eligibility without certifying label quality.
+    ambiguous = image.association_state.strip().casefold() != "associated" or any(
+        "ambiguous" in finding.code.casefold() for finding in issues
+    )
+    observed_empty = any(
+        row.parse_state == "parsed"
+        and row.label_state == "empty"
+        and row.record_count == 0
+        and row.source_ref in image.annotation_refs
+        for row in observations
+    )
+
+    return bool(
+        hashes_verified and has_visual_base and not ambiguous and (annotations or observed_empty)
+    )
+
+
 def _prepare_group(
     root, output, number, review, group, image_map, labels, obs, issues, palette, maximum
 ):
@@ -564,8 +595,13 @@ def _prepare_group(
                     canvas.save(data, format="PNG")
                     _publish(output / preview, data.getvalue())
 
-            eligible = bool(
-                hash_ok and base is not None and not ambiguous and (rows or observed_empty)
+            eligible = label_version_eligible(
+                image,
+                rows,
+                [row for _, row in observations],
+                [row for _, row in findings],
+                hashes_verified=hash_ok,
+                has_visual_base=base is not None,
             )
             prerequisites = []
 
@@ -702,7 +738,7 @@ def _viewer_page(entries, snapshot, filename):
         entry for entry in entries if any(version["choose_labels"] for version in entry["versions"])
     ]
     data = {
-        "header": list(_HEADER),
+        "header": list(PREFERENCE_CSV_FIELDS),
         "filename": filename,
         "groups": [
             {
@@ -785,7 +821,7 @@ def export_duplicate_label_review(
         raise ValueError("Output and CSV parents must already exist")
 
     output, decisions = output.resolve(), decisions.resolve()
-    artifacts = _provenance(input_artifacts)
+    artifacts = validate_review_artifacts(input_artifacts)
     protected = [root, *(Path(item["path"]).parent for item in artifacts.values())]
 
     if any(
@@ -797,7 +833,7 @@ def export_duplicate_label_review(
     if decisions.is_relative_to(output) or output.is_relative_to(decisions):
         raise ValueError("Preference CSV must be outside the export bundle")
 
-    image_map, labels, obs, findings, selected = _validate(
+    image_map, labels, obs, findings, selected = validate_review_records(
         candidates, groups, review_items, images, annotations, observations, issues
     )
     keys = sorted(
@@ -834,7 +870,7 @@ def export_duplicate_label_review(
             for number, (review, group) in enumerate(selected, 1)
         ]
         # Recheck evidence after rendering; no filesystem snapshot is promised.
-        _provenance(artifacts)
+        validate_review_artifacts(artifacts)
         from PIL import __version__ as pillow_version
 
         manifest = {
@@ -848,7 +884,7 @@ def export_duplicate_label_review(
             },
             "preference_csv": {
                 "schema_version": 2,
-                "fields": list(_HEADER),
+                "fields": list(PREFERENCE_CSV_FIELDS),
                 "actions": ["choose_labels"],
                 "download_filename": decisions.name,
                 "storage": "in-memory document session; reload clears selections",
@@ -885,7 +921,7 @@ def export_duplicate_label_review(
                 raise OSError(f"Viewer asset changed or incomplete: {output / name}")
 
         page = _viewer_page(entries, snapshot, decisions.name)
-        _publish(decisions, _csv_row(_HEADER).encode("utf-8"))
+        _publish(decisions, _csv_row(PREFERENCE_CSV_FIELDS).encode("utf-8"))
         _publish(output / "index.html", page)
     except Exception as exc:
         raise RuntimeError(f"Incomplete viewer export at {output}: {exc}") from exc
