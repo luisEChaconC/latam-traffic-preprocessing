@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
@@ -244,6 +245,39 @@ class ImageDecision:
     action: Literal["retain", "exclude", "hold"]
     reason: str
     decision_ref: str
+
+
+@dataclass(frozen=True)
+class SplitAssignment:
+    # A provisional partition, separate from the original source split.
+    image_id: str
+    split: Literal["train", "val", "test"]
+
+    def __post_init__(self) -> None:
+        if type(self.image_id) is not str or not self.image_id.strip():
+            raise ValueError("Split assignments require a nonempty image ID")
+        if type(self.split) is not str or self.split not in ("train", "val", "test"):
+            raise ValueError("Split must be train, val or test")
+
+
+@dataclass(frozen=True)
+class RandomSplitConfig:
+    # Requested proportions; the split producer determines rounding and assignments.
+    seed: int
+    train_fraction: float
+    val_fraction: float
+    test_fraction: float
+
+    def __post_init__(self) -> None:
+        if type(self.seed) is not int:
+            raise ValueError("Split seed must be an integer")
+
+        fractions = (self.train_fraction, self.val_fraction, self.test_fraction)
+
+        if any(type(value) not in (int, float) or not 0 <= value <= 1 for value in fractions):
+            raise ValueError("Split fractions must be finite numbers between zero and one")
+        if not math.isclose(sum(fractions), 1.0, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError("Split fractions must sum to one")
 
 
 @dataclass(frozen=True)

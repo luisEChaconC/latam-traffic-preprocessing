@@ -23,6 +23,7 @@ from .contracts import (
     MappingAction,
     ReviewItem,
     SourceFile,
+    SplitAssignment,
 )
 
 Record = TypeVar(
@@ -37,6 +38,7 @@ Record = TypeVar(
     DuplicateDecision,
     ImageDecision,
     ReviewItem,
+    SplitAssignment,
 )
 
 # Explicit field specifications follow the dataclass order; ? means nullable.
@@ -64,6 +66,7 @@ _SPECS = {
         "label_conflict:b reason:s evidence_ref:s"
     ),
     ImageDecision: "image_id:s action:s reason:s decision_ref:s",
+    SplitAssignment: "image_id:s split:split",
     ReviewItem: (
         "review_id:s kind:s image_ids:strings annotation_ids:strings subject_ref:s "
         "base_artifact_ref:s reason:s"
@@ -74,6 +77,7 @@ _TYPES = {
     "i": pa.int64(),
     "b": pa.bool_(),
     "action": pa.string(),
+    "split": pa.string(),
     "strings": pa.list_(pa.field("element", pa.string(), nullable=False)),
     "box": pa.list_(pa.field("element", pa.float64(), nullable=False), 4),
 }
@@ -109,6 +113,8 @@ def _validate(value, kind, context, *, reading=False):
 
     if kind == "s":
         valid = type(value) is str
+    elif kind == "split":
+        valid = type(value) is str and value in ("train", "val", "test")
     elif kind == "i":
         valid = type(value) is int and -(2**63) <= value < 2**63
     elif kind == "b":
