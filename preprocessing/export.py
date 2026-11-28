@@ -287,6 +287,7 @@ def export_yolo(
 
     source_images = {}
     image_names = {}
+    registered_image_names = set()
     protected = {
         root,
         selection_path.parent.resolve(),
@@ -337,10 +338,11 @@ def export_yolo(
 
         name = f"{image_id}{suffix}"
 
-        if name in image_names.values():
+        if name in registered_image_names:
             raise ValueError(f"Image ID filename collision: {name}")
 
         image_names[image_id] = name
+        registered_image_names.add(name)
         source_images[image_id] = source
 
         for annotation in annotations_by_image[image_id].values():
