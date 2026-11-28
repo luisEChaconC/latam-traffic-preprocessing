@@ -236,7 +236,13 @@ def export_yolo(
     if (
         len(image_by_id) != len(images)
         or len(decision_by_id) != len(decisions)
-        or selection_meta["manifest_ref"].get("record_count") != len(images)
+        or (
+            "record_count" in selection_meta["manifest_ref"]
+            and (
+                type(selection_meta["manifest_ref"]["record_count"]) is not int
+                or selection_meta["manifest_ref"]["record_count"] != len(images)
+            )
+        )
         or effective_ref.get("record_count") != len(annotations)
         or decision_ref.get("record_count") != len(decisions)
         or selection_meta.get("counts")
