@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import sys
@@ -19,9 +20,11 @@ from .contracts import (
     ImageRecord,
     Issue,
     MappingAction,
+    RandomSplitConfig,
     ReviewItem,
     SourceFile,
     SourceInventory,
+    SplitAssignment,
 )
 from .duplicates import (
     compute_perceptual_hashes,
@@ -29,12 +32,16 @@ from .duplicates import (
     phash_profile,
     resolve_candidates,
 )
+from .export import export_yolo
 from .inspection import inspect_images, inspect_sources
 from .manifest import build_manifest
 from .mapping import apply_mapping, load_rules, load_taxonomy
 from .reporting import write_reports
+from .selection import select_export_images
 from .sources import freeze_sources
+from .splits import assign_random_splits
 from .storage import read_records, write_json, write_records
+from .viewers.duplicate_label_viewer.duplicate_label_viewer import validate_review_artifacts
 
 _LOG = logging.getLogger(__name__)
 _TABLES = {
@@ -456,4 +463,218 @@ def run_inventory(
         )
 
     write_json(completed, metadata)
+    return metadata
+
+
+def _file_digest(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def run_provisional_pipeline(
+    root: Path,
+    input_artifacts: dict,
+    mapped_annotations: Path,
+    taxonomy: Path,
+    output: Path,
+    *,
+    seed: int,
+    train_fraction: float,
+    val_fraction: float,
+    test_fraction: float,
+    duplicate_application: Path | None = None,
+    copy_images: bool = False,
+) -> dict:
+    # Run selection, saved random assignments and export in one fresh directory.
+    root = Path(root).resolve(strict=True)
+    output = Path(output).absolute()
+    mapped_annotations = Path(mapped_annotations).resolve(strict=True)
+    taxonomy = Path(taxonomy).resolve(strict=True)
+    config = RandomSplitConfig(seed, train_fraction, val_fraction, test_fraction)
+
+    if not root.is_dir() or not output.parent.is_dir():
+        raise ValueError("Source root and output parent must exist as directories")
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"Fresh provisional pipeline requires a new directory: {output}")
+
+    artifacts = validate_review_artifacts(input_artifacts)
+    artifact_paths = [Path(value["path"]).resolve(strict=True) for value in artifacts.values()]
+    protected = [root, mapped_annotations.parent, taxonomy.parent]
+    protected.extend(path.parent for path in artifact_paths)
+
+    if duplicate_application is not None:
+        duplicate_application = Path(duplicate_application).resolve(strict=True)
+        protected.append(duplicate_application.parent)
+
+    resolved_output = output.resolve()
+
+    if any(
+        resolved_output.is_relative_to(path) or path.is_relative_to(resolved_output)
+        for path in protected
+    ):
+        raise ValueError("Output must be outside source and input-artifact directories")
+    if type(copy_images) is not bool:
+        raise ValueError("copy_images must be a Boolean")
+
+    output.mkdir()
+    selection_path = select_export_images(
+        root,
+        artifacts,
+        mapped_annotations,
+        taxonomy,
+        output / "01_selection",
+        duplicate_application=duplicate_application,
+    )
+    selection = json.loads(selection_path.read_text(encoding="utf-8"))
+    manifest_ref = selection["manifest_ref"]
+    images = list(read_records(Path(manifest_ref["path"]), ImageRecord))
+    decision_ref = selection["outputs"]["image_decisions"]
+    decisions = list(read_records(selection_path.parent / decision_ref["path"], ImageDecision))
+    retained = {row.image_id for row in decisions if row.action == "retain"}
+    image_by_id = {row.image_id: row for row in images}
+    decision_by_id = {row.image_id: row for row in decisions}
+
+    if (
+        len(image_by_id) != len(images)
+        or len(decision_by_id) != len(decisions)
+        or image_by_id.keys() != decision_by_id.keys()
+        or any(row.action not in ("retain", "hold", "exclude") for row in decisions)
+    ):
+        raise ValueError("Selection decisions must uniquely cover the complete manifest")
+
+    candidate_ref = selection["input_artifacts"]["candidates"]
+    candidate_path = Path(candidate_ref["path"])
+    candidates = list(read_records(candidate_path, DuplicateCandidate))
+
+    if _file_digest(candidate_path) != candidate_ref["sha256"]:
+        raise ValueError("Duplicate candidate artifact changed after selection")
+    groups = []
+
+    for candidate in candidates:
+        if candidate.method == "sha256":
+            members = [
+                image_id
+                for image_id in (candidate.left_image_id, candidate.right_image_id)
+                if image_id in retained
+            ]
+            if len(members) > 1:
+                groups.append(members)
+
+    hashes = {}
+
+    for image_id in retained:
+        image_hash = image_by_id[image_id].image_hash
+        if image_hash:
+            hashes.setdefault(image_hash.lower(), []).append(image_id)
+
+    groups.extend(members for members in hashes.values() if len(members) > 1)
+    assignments = assign_random_splits(
+        [image_by_id[image_id] for image_id in sorted(retained)],
+        config,
+        keep_together=groups,
+    )
+    split_dir = output / "02_splits"
+    split_dir.mkdir()
+    assignment_path = split_dir / "split_assignments.parquet"
+    write_records(assignment_path, assignments, SplitAssignment)
+    config_value = asdict(config)
+    split_method = {
+        "algorithm": "assign_random_splits",
+        "version": "1",
+        "ordering": (
+            "image IDs sorted into duplicate components; components sorted before seeded shuffle"
+        ),
+        "rounding": (
+            "indivisible groups assigned by largest remaining image deficit; requested fractions "
+            "are approximate"
+        ),
+        "duplicate_grouping": (
+            "transitive SHA-256 candidate edges plus equal recorded image hashes"
+        ),
+        "assignment_criterion": (
+            "largest remaining image deficit; ties prefer train, then val, then test"
+        ),
+    }
+    write_json(split_dir / "split_config.json", config_value)
+    saved_assignments = list(read_records(assignment_path, SplitAssignment))
+    saved_config = json.loads((split_dir / "split_config.json").read_text(encoding="utf-8"))
+    RandomSplitConfig(**saved_config)
+    assignment_by_id = {row.image_id: row.split for row in saved_assignments}
+
+    if (
+        saved_config != config_value
+        or len(assignment_by_id) != len(saved_assignments)
+        or assignment_by_id.keys() != retained
+    ):
+        raise ValueError("Saved split assignments do not cover retained images exactly once")
+
+    for group in groups:
+        sides = {assignment_by_id[image_id] for image_id in group if image_id in retained}
+        if len(sides) > 1:
+            raise ValueError("A known exact-duplicate group crosses provisional splits")
+
+    write_json(
+        split_dir / "complete.json",
+        {
+            "stage": "02_splits",
+            "assignment_count": len(saved_assignments),
+            "assignment_sha256": _file_digest(assignment_path),
+            "config_sha256": _file_digest(split_dir / "split_config.json"),
+            "split_counts": {
+                name: sum(value == name for value in assignment_by_id.values())
+                for name in ("train", "val", "test")
+            },
+        },
+    )
+    export_path = export_yolo(
+        root,
+        selection_path,
+        assignment_path,
+        config_value,
+        split_method,
+        output / "03_yolo",
+        copy_images=copy_images,
+    )
+    metadata = {
+        "state": "complete",
+        "schema_version": 1,
+        "provisional": True,
+        "selection_ref": {
+            "path": str(selection_path),
+            "sha256": _file_digest(selection_path),
+        },
+        "assignments_ref": {
+            "path": str(assignment_path),
+            "sha256": _file_digest(assignment_path),
+            "record_count": len(saved_assignments),
+        },
+        "split_config": config_value,
+        "split_method": split_method,
+        "export_ref": {"path": str(export_path), "sha256": _file_digest(export_path)},
+        "counts": {
+            "images": len(images),
+            **selection["counts"],
+            "assigned": len(saved_assignments),
+        },
+        "deferred_stages": [
+            "scene_grouping",
+            "negative_identification",
+            "motorcycle_correction",
+        ],
+        "limitations": [
+            "Random partitions do not establish independence by scene, camera, video or location",
+            "The provisional test partition is not a locked scientific test",
+            "Selection is positive-only; empty or missing labels are not certified negatives",
+            "Motorcycle-plus-rider semantic compliance remains unverified",
+        ],
+        "completion_meaning": (
+            "Selection, saved assignments and verified export completed successfully."
+        ),
+        "operational_assumptions": [
+            "One process uses this fresh output directory at a time",
+            "Sources and input artifacts remain stable during execution",
+            "Interrupted output requires manual cleanup before retrying",
+        ],
+    }
+    write_json(output / "run.json", metadata)
     return metadata
