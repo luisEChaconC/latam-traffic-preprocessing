@@ -6,6 +6,7 @@ from pathlib import Path
 from .cvat_exchange import export_edit_request, import_edited_annotations
 from .runner import run_inventory, run_provisional_pipeline
 from .scenes import extract_scene_features, run_scene_grouping
+from .viewers.scene_review_viewer.scene_review_viewer import export_scene_review
 
 
 def main(argv=None):
@@ -48,6 +49,9 @@ def main(argv=None):
     provisional.add_argument("--copy-images", action="store_true")
     extract = commands.add_parser("scene-extract", help="Extract reusable scene embeddings")
     group = commands.add_parser("scene-group", help="Group retained images using saved embeddings")
+    review = commands.add_parser(
+        "scene-review-export", help="Export a local scene review viewer and decision bundle"
+    )
 
     for command in (extract, group):
         for name in ("manifest", "selection", "output"):
@@ -63,6 +67,9 @@ def main(argv=None):
     extract.add_argument("--device", default="cpu")
     extract.add_argument("--batch-size", type=int, default=16)
     group.add_argument("--features", required=True, type=Path)
+    for name in ("root", "manifest", "selection", "grouping", "output"):
+        review.add_argument(f"--{name}", required=True, type=Path)
+    review.add_argument("--title", default="Revisión de escenas")
 
     for name in ("min-cluster-size", "min-samples", "control-count"):
         group.add_argument(f"--{name}", required=True, type=int)
@@ -151,6 +158,15 @@ def main(argv=None):
                 duplicates=args.duplicates,
             )
             result = {"revision": revision}
+        elif args.command == "scene-review-export":
+            result = export_scene_review(
+                args.root,
+                args.manifest,
+                args.selection,
+                args.grouping,
+                args.output,
+                title=args.title,
+            )
         elif args.command == "cvat-export":
             result = {"exchange_manifest": str(export_edit_request(args.request, args.output))}
         elif args.command == "cvat-import":
