@@ -322,8 +322,12 @@ def _explanation_runtime(device):
 
 def _explanation_code_sha256():
     root = Path(__file__).resolve().parent
-    names = ("cli.py", "explainability.py", "gradcam.py")
-    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in names}
+    project_root = root.parent
+    files = [*root.glob("*.py"), project_root / "pyproject.toml"]
+    return {
+        path.relative_to(project_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(files)
+    }
 
 
 def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, seed=0):
