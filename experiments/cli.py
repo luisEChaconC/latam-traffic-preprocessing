@@ -3,6 +3,7 @@ import json
 from subprocess import CalledProcessError
 
 from .evaluation import run_baseline, verify_run
+from .explainability import explain_cases
 from .inference import capture_predictions
 from .inputs import load_config, validate_inputs
 
@@ -26,11 +27,29 @@ def main(argv=None):
 
     verify = commands.add_parser("verify", help="Recompute and verify a completed run")
     verify.add_argument("--run", required=True)
+    explain = commands.add_parser("explain", help="Explain explicitly selected validation cases")
+    explain.add_argument("--run", required=True)
+    explain.add_argument("--method", choices=("gradcam", "lime"), default="gradcam")
+    explain.add_argument("--kind", choices=("tp", "fp", "fn"))
+    explain.add_argument("--limit", type=int)
+    explain.add_argument("--case-id", action="append", default=[])
+    explain.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
 
     try:
         if args.command == "verify":
             print(json.dumps(verify_run(args.run), sort_keys=True))
+        elif args.command == "explain":
+            print(
+                explain_cases(
+                    args.run,
+                    kind=args.kind,
+                    limit=args.limit,
+                    case_ids=args.case_id,
+                    method=args.method,
+                    seed=args.seed,
+                )
+            )
         else:
             config = load_config(args.config)
 
