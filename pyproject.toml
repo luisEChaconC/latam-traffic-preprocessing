@@ -23,6 +23,7 @@ include = ["preprocessing*", "experiments*"]
 
 [tool.setuptools.package-data]
 "preprocessing.viewers.duplicate_label_viewer" = ["*.css", "*.js"]
+"preprocessing.viewers.scene_review_viewer" = ["*.css", "*.js", "*.json", "*.html"]
 
 [tool.ruff]
 target-version = "py311"
