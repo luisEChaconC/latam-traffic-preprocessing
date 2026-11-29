@@ -24,7 +24,7 @@
   const selectedScenes = new Set();
   const selectedImages = new Set();
   const sessionId = `scene-review-${crypto.getRandomValues(new Uint8Array(16)).reduce((s, b) => s + b.toString(16).padStart(2, "0"), "")}`;
-  let operationNumber = 0;
+  let operationIdCounter = 0;
   let actionRunning = false;
   let rejectedWhileBusy = false;
 
@@ -76,8 +76,10 @@
     previouslyReviewed: new Set(previouslyReviewed),
     selectedScenes: new Set(selectedScenes),
     selectedImages: new Set(selectedImages),
-    operationCount: operations.length,
-    operationNumber,
+    operations: [...operations],
+    undoStack: [...undoStack],
+    reasonValue: controls.querySelector("#reason").value,
+    targetId: controls.querySelector("#target").value,
   });
   const restoreSet = (target, source) => {
     target.clear();
@@ -96,8 +98,8 @@
     restoreSet(previouslyReviewed, state.previouslyReviewed);
     restoreSet(selectedScenes, state.selectedScenes);
     restoreSet(selectedImages, state.selectedImages);
-    operations.splice(state.operationCount);
-    operationNumber = state.operationNumber;
+    operations.splice(0, operations.length, ...state.operations);
+    undoStack.splice(0, undoStack.length, ...state.undoStack);
   };
   const record = async ({ action, inputSceneIds, inputImageIds, resultingGroups, consumedSceneIds,
     reason, reviewedImageIds, undoState, acceptance = null, evidenceHandling = "" }) => {
@@ -118,12 +120,13 @@
       };
     });
     completeGroups.forEach((group) => knownMemberships.set(group.scene_id, [...group.image_ids]));
-    operationNumber += 1;
+    const sequence = operations.length + 1;
+    operationIdCounter += 1;
     const affected = [...new Set([...inputImageIds, ...completeGroups.flatMap((group) => group.image_ids)])].sort();
     undoStack.push(undoState);
     operations.push({
-      sequence: operationNumber,
-      operation_id: `${sessionId}:op-${String(operationNumber).padStart(4, "0")}`,
+      sequence,
+      operation_id: `${sessionId}:op-${String(operationIdCounter).padStart(4, "0")}`,
       action,
       input_scene_ids: [...inputSceneIds],
       input_image_ids: [...inputImageIds].sort(),
@@ -218,6 +221,8 @@
       if (!previous) return;
       restoreSession(previous);
       render({ preserveSceneSelection: true });
+      controls.querySelector("#reason").value = previous.reasonValue;
+      controls.querySelector("#target").value = groups.has(previous.targetId) ? previous.targetId : "";
       updateStatus("Se deshizo la última propuesta de esta sesión.");
     });
     sceneList.querySelectorAll("[data-scene-select]").forEach((input) => input.addEventListener("change", () => {
@@ -280,11 +285,12 @@
       groups.delete(sceneId); accepted.delete(sceneId); previouslyReviewed.delete(sceneId);
       const results = [moved, remainder];
       for (const part of results) groups.set(await membershipId(part), part);
+      selectedImages.clear();
       await record({ action: "split", inputSceneIds: [sceneId], inputImageIds: sourceMembers,
         resultingGroups: results, consumedSceneIds: [sceneId], reason, reviewedImageIds: viewed,
         undoState,
         evidenceHandling: "Reconsidera explícitamente los motivos anteriores al proponer esta partición." });
-      selectedImages.clear(); updateStatus("Partición completa propuesta; ambos grupos requieren aceptación.");
+      updateStatus("Partición completa propuesta; ambos grupos requieren aceptación.");
     });
     controls.querySelector("#reassign").onclick = () => run(async () => {
       const members = selectedMemberIds();
@@ -306,11 +312,12 @@
       const results = [targetMembers.concat(moved)];
       if (sourceRemainder.length) results.push(sourceRemainder);
       for (const part of results) groups.set(await membershipId(part), part);
+      selectedImages.clear();
       await record({ action: "reassign", inputSceneIds: [sourceId, targetId], inputImageIds: affected,
         resultingGroups: results, consumedSceneIds: [sourceId, targetId], reason, reviewedImageIds: viewed,
         undoState,
         evidenceHandling: "Se conserva la evidencia de origen y destino; el motivo explica el cambio." });
-      selectedImages.clear(); updateStatus("Reasignación completa propuesta; los grupos resultantes requieren aceptación.");
+      updateStatus("Reasignación completa propuesta; los grupos resultantes requieren aceptación.");
     });
     controls.querySelector("#create").onclick = () => run(async () => {
       const members = selectedMemberIds().filter((id) => unassignedIds.has(id));
@@ -320,11 +327,12 @@
       const undoState = captureSession();
       members.forEach((id) => unassignedIds.delete(id));
       const id = await membershipId(members); groups.set(id, members);
+      selectedImages.clear();
       await record({ action: "create_group", inputSceneIds: [], inputImageIds: members,
         resultingGroups: [members], consumedSceneIds: [], reason, reviewedImageIds: viewed,
         undoState,
         evidenceHandling: "Creado desde imágenes legibles antes no asignadas." });
-      selectedImages.clear(); updateStatus("Grupo propuesto; requiere aceptación explícita.");
+      updateStatus("Grupo propuesto; requiere aceptación explícita.");
     });
     sceneList.querySelectorAll("[data-accept]").forEach((buttonEl) => buttonEl.onclick = () => run(async () => {
       const id = buttonEl.dataset.accept;
@@ -342,7 +350,6 @@
       await record({ action: "accept", inputSceneIds: [id], inputImageIds: members,
         resultingGroups: [members], consumedSceneIds: [], reason: "Aceptación explícita de la membresía propuesta.",
         reviewedImageIds: viewed, undoState, acceptance: exhaustive ? "exhaustive" : "sampled" });
-      accepted.add(await membershipId(members));
       updateStatus(exhaustive ? "Aceptación exhaustiva registrada en esta sesión." : "Aceptación con revisión de muestra registrada; cobertura parcial.");
     }));
     document.querySelectorAll("[data-image]").forEach((input) => input.addEventListener("change", () => {
@@ -375,8 +382,15 @@
     if (refuseDuringAction()) return;
     actionRunning = true;
     rejectedWhileBusy = false;
+    const beforeAction = captureSession();
     try { await action(); }
-    catch (error) { updateStatus(error.message || String(error)); }
+    catch (error) {
+      restoreSession(beforeAction);
+      render({ preserveSceneSelection: true });
+      controls.querySelector("#reason").value = beforeAction.reasonValue;
+      controls.querySelector("#target").value = groups.has(beforeAction.targetId) ? beforeAction.targetId : "";
+      updateStatus(error.message || String(error));
+    }
     finally {
       actionRunning = false;
       if (rejectedWhileBusy) {
