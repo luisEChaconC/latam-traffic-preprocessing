@@ -143,6 +143,7 @@
     sceneList.innerHTML = `<h2>Grupos propuestos (${groups.size})</h2>${[...groups.entries()].map(([id, members]) => {
       const reasons = lineageReasons.get(id) || [];
       const neighbors = (bundle.candidate_neighbors[id] || []).filter((neighbor) => groups.has(neighbor));
+      const alreadyAccepted = accepted.has(id) || previouslyReviewed.has(id);
       return `<section class="scene" id="scene-${esc(id)}" data-scene="${esc(id)}"><div class="scene-head">
         <label><input type="checkbox" data-scene-select="${esc(id)}"> incluir grupo</label>
         <h3>${esc(id)} <span>${members.length} imágenes</span></h3>
@@ -151,7 +152,7 @@
         <p>Identidad derivada de la membresía completa. Se muestran todos los miembros.</p>
         <button data-select-members="${esc(id)}">Seleccionar todos los miembros</button>
         <button data-clear-members="${esc(id)}">Quitar selección de este grupo</button>
-        <button data-accept="${esc(id)}">Aceptar esta membresía</button>
+        <button data-accept="${esc(id)}" ${alreadyAccepted ? "disabled" : ""}>${alreadyAccepted ? "Membresía ya aceptada" : "Aceptar esta membresía"}</button>
         <span>${accepted.has(id) ? "Aceptada en esta sesión" : previouslyReviewed.has(id) ? "Revisada en la revisión base" : "Pendiente de aceptación"}</span></div>
         <div class="image-grid">${members.map(imageCard).join("")}</div></section>`;
     }).join("")}`;
@@ -249,6 +250,11 @@
     });
     sceneList.querySelectorAll("[data-accept]").forEach((buttonEl) => buttonEl.onclick = () => run(async () => {
       const id = buttonEl.dataset.accept;
+      if (accepted.has(id) || previouslyReviewed.has(id)) {
+        updateStatus("Esta membresía ya fue aceptada; no se añadió otra propuesta.");
+        return;
+      }
+
       const members = groups.get(id);
       const viewed = members.filter((member) => displayed.has(member));
       if (!viewed.length) throw new Error("Abre al menos una vista previa del grupo antes de aceptarlo.");
