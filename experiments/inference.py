@@ -70,6 +70,7 @@ def _predict_image(model, image, config, device):
         quantize=16 if config.precision == "float16" else 32,
         conf=config.confidence_floor,
         iou=config.nms_iou,
+        nms=True,
         agnostic_nms=config.class_agnostic_nms,
         max_det=config.max_detections,
         classes=None,
@@ -113,14 +114,33 @@ def _predict_image(model, image, config, device):
     ]
 
 
-def _validate_model(model, checkpoint_classes):
+def _validate_model(model, checkpoint_classes, architecture):
     from ultralytics.nn.modules import C2f, Conv, Detect
     from ultralytics.nn.tasks import DetectionModel
 
     if model.task != "detect" or model.names != checkpoint_classes:
         raise ValueError("Checkpoint task or class names disagree with baseline configuration")
     if not isinstance(model.model, DetectionModel):
-        raise ValueError("Expected a YOLOv8s detection checkpoint")
+        raise ValueError("Expected an Ultralytics detection checkpoint")
+
+    if architecture in ("yolo11s", "yolo26s"):
+        model_yaml = model.model.yaml
+        yaml_file = Path(str(model_yaml.get("yaml_file", ""))).name
+        family = architecture.removesuffix("s")
+        scale = model_yaml.get("scale")
+        scale_specific_file = f"{architecture}.yaml"
+        family_file = f"{family}.yaml"
+
+        matches_scale_specific_file = yaml_file == scale_specific_file and scale in (None, "s")
+        matches_family_file = yaml_file == family_file and scale == "s"
+
+        if not (matches_scale_specific_file or matches_family_file):
+            raise ValueError(f"Checkpoint architecture does not match {architecture}")
+
+        return
+
+    if architecture != "yolov8s":
+        raise ValueError("Unsupported detection architecture")
 
     # Check the loaded graph, including legacy checkpoints without a scale field.
     layers = model.model.model
@@ -209,7 +229,7 @@ def capture_predictions(config, split, output_path, *, device):
     if digest(checkpoint) != config.checkpoint_sha256:
         raise ValueError("Checkpoint changed during loading")
 
-    _validate_model(model, config.checkpoint_classes)
+    _validate_model(model, config.checkpoint_classes, config.architecture)
 
     images = []
     all_predictions = []
@@ -262,6 +282,7 @@ def capture_predictions(config, split, output_path, *, device):
             "tile": False,
             "compile": False,
             "nms_backend": "torchvision",
+            "nms": True,
             "nms_max_candidates": 30000,
             "nms_multi_label": False,
             "nms_time_limit_seconds": 2.05,
