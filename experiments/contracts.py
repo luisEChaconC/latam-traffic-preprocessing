@@ -152,6 +152,8 @@ class RunRecord:
     status: Literal["prepared", "running", "failed", "completed"] = "prepared"
     provisional: bool = True
     schema_version: int = 1
+    started_at_utc: str | None = None
+    finished_at_utc: str | None = None
 
     def __post_init__(self):
         require_text(self.run_id, "run_id")

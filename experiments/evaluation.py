@@ -4,6 +4,7 @@ import platform
 import subprocess
 from contextlib import suppress
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .contracts import Prediction, RunRecord
@@ -282,11 +283,11 @@ def run_baseline(config, directory, *, device, code_ref=None):
         code_identity() if code_ref is None else code_ref,
         {"python": platform.python_version(), "platform": platform.platform()},
     )
+    record = replace(record, status="running", started_at_utc=datetime.now(UTC).isoformat())
     root.mkdir(parents=False, exist_ok=False)
 
     try:
         _write(root / "configuration.json", asdict(config))
-        record = replace(record, status="running")
         _write(root / "provenance.json", asdict(record))
         (root / "val").mkdir()
         (root / "test").mkdir()
@@ -303,7 +304,7 @@ def run_baseline(config, directory, *, device, code_ref=None):
         for name, value in _results(config, export, root, protocol).items():
             _write(root / name, value)
 
-        record = replace(record, status="completed")
+        record = replace(record, status="completed", finished_at_utc=datetime.now(UTC).isoformat())
         (root / "provenance.json").unlink()
         _write(root / "provenance.json", asdict(record))
         _write(root / "verification.json", _verify_outputs(root, config, export))
@@ -321,7 +322,8 @@ def run_baseline(config, directory, *, device, code_ref=None):
         with suppress(OSError):
             (root / "complete.json").unlink(missing_ok=True)
             (root / "provenance.json").unlink(missing_ok=True)
-            _write(root / "provenance.json", asdict(replace(record, status="failed")))
+            failed = replace(record, status="failed", finished_at_utc=datetime.now(UTC).isoformat())
+            _write(root / "provenance.json", asdict(failed))
         raise
 
     return root
