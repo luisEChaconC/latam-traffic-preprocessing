@@ -301,6 +301,7 @@ def select_cases(run_directory, *, kind=None, limit=None, case_ids=()):
 
 def _explanation_runtime(device):
     import cv2
+    import numpy
     import torch
     import torchvision
     import ultralytics
@@ -312,6 +313,7 @@ def _explanation_runtime(device):
         "ultralytics": ultralytics.__version__,
         "torch": torch.__version__,
         "torchvision": torchvision.__version__,
+        "numpy": numpy.__version__,
         "opencv": cv2.__version__,
         "pillow": pillow_version,
         "cuda_runtime": torch.version.cuda or "none",
