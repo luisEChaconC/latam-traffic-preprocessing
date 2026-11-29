@@ -16,6 +16,7 @@ from .contracts import (
     AnnotationObservation,
     DuplicateCandidate,
     DuplicateDecision,
+    ExperimentalPartitionAssignment,
     FormattingChange,
     ImageDecision,
     ImageRecord,
@@ -43,6 +44,7 @@ Record = TypeVar(
     SceneAssignment,
     SceneEmbeddingRow,
     SplitAssignment,
+    ExperimentalPartitionAssignment,
 )
 
 # Explicit field specifications follow the dataclass order; ? means nullable.
@@ -71,6 +73,9 @@ _SPECS = {
     ),
     ImageDecision: "image_id:s action:s reason:s decision_ref:s",
     SplitAssignment: "image_id:s split:split",
+    ExperimentalPartitionAssignment: (
+        "image_id:s image_sha256:s group_id:s partition:s original_split:s? validation_fold:i?"
+    ),
     SceneEmbeddingRow: "image_id:s row_index:i image_sha256:s",
     SceneAssignment: "image_id:s scene_id:s? method:s evidence_ref:s review_state:scene_state",
     ReviewItem: (

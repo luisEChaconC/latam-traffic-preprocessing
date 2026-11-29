@@ -261,6 +261,30 @@ class SplitAssignment:
 
 
 @dataclass(frozen=True)
+class ExperimentalPartitionAssignment:
+    image_id: str
+    image_sha256: str
+    group_id: str
+    partition: Literal["Development", "Test-LATAM", "Test-non-LATAM"]
+    original_split: str | None
+    validation_fold: int | None
+
+    def __post_init__(self) -> None:
+        if any(
+            type(value) is not str or not value.strip() for value in (self.image_id, self.group_id)
+        ):
+            raise ValueError(
+                "Experimental partition assignments require nonempty image and group IDs"
+            )
+        if self.partition not in ("Development", "Test-LATAM", "Test-non-LATAM"):
+            raise ValueError("Unknown experimental partition")
+        if self.original_split is not None and type(self.original_split) is not str:
+            raise ValueError("original_split must be text or null")
+        if self.validation_fold is not None and type(self.validation_fold) is not int:
+            raise ValueError("validation_fold must be an integer or null")
+
+
+@dataclass(frozen=True)
 class RandomSplitConfig:
     # Requested proportions; the split producer determines rounding and assignments.
     seed: int
