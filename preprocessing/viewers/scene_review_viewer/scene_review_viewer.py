@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from ...contracts import ImageRecord, Issue, ReviewItem, SceneAssignment
+from ...contracts import Issue, ReviewItem, SceneAssignment
 from ...scenes import file_digest, retained_images, scene_id_for
 from ...storage import read_records
 from ...utils import source_path
@@ -50,6 +50,25 @@ def _html_document(title: str, bundle: dict) -> bytes:
     replacements = {"@@TITLE@@": safe_title, "@@BUNDLE@@": payload}
     page = re.sub(r"@@TITLE@@|@@BUNDLE@@", lambda match: replacements[match[0]], template)
     return page.encode("utf-8")
+
+
+def scene_review_flags(groups, reviews, evidence):
+    by_scene = {}
+    for review in reviews:
+        if review.subject_ref in groups:
+            by_scene.setdefault(review.subject_ref, []).append(
+                {"reason": review.reason, "review_id": review.review_id}
+            )
+    for key, reasons in evidence.get("review_reasons", {}).items():
+        if key in groups:
+            entries = by_scene.setdefault(key, [])
+            existing = {entry["reason"] for entry in entries}
+            entries.extend(
+                {"reason": reason, "review_id": None}
+                for reason in reasons
+                if reason not in existing
+            )
+    return by_scene
 
 
 def export_scene_review(
@@ -128,7 +147,11 @@ def export_scene_review(
         or assignment_map.keys() != image_map.keys()
         or evidence["images"].keys() != image_map.keys()
         or any(
-            row.review_state != ("proposed" if row.scene_id is not None else "unresolved")
+            (
+                row.review_state not in ("proposed", "reviewed")
+                if row.scene_id is not None
+                else row.review_state != "unresolved"
+            )
             or row.method != run.get("method")
             for row in assignments
         )
@@ -139,7 +162,7 @@ def export_scene_review(
     for scene_id, members in groups.items():
         if (
             not isinstance(members, list)
-            or len(members) < 2
+            or not members
             or any(not isinstance(member, str) or not member for member in members)
             or len(members) != len(set(members))
             or not set(members) <= image_map.keys()
@@ -186,8 +209,10 @@ def export_scene_review(
                 preview_bytes = io.BytesIO()
                 preview.save(preview_bytes, format="JPEG", quality=88, optimize=True)
                 preview_data = preview_bytes.getvalue()
-                preview_path = output / "previews" / (
-                    hashlib.sha256(row.image_id.encode("utf-8")).hexdigest() + ".jpg"
+                preview_path = (
+                    output
+                    / "previews"
+                    / (hashlib.sha256(row.image_id.encode("utf-8")).hexdigest() + ".jpg")
                 )
                 _write_new(preview_path, preview_data)
                 preview_rel = f"previews/{preview_path.name}"
@@ -215,12 +240,7 @@ def export_scene_review(
             }
         )
 
-    review_by_scene = {}
-    for review in reviews:
-        if review.subject_ref in groups:
-            review_by_scene.setdefault(review.subject_ref, []).append(
-                {"reason": review.reason, "review_id": review.review_id}
-            )
+    review_by_scene = scene_review_flags(groups, reviews, evidence)
     snapshot_payload = {
         "title": title,
         "base_revision": run["revision"],
