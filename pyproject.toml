@@ -7,7 +7,7 @@ name = "latam-traffic-preprocessing"
 version = "0.1.0"
 description = "Modular preparation of road-user detection annotations"
 requires-python = ">=3.11"
-dependencies = ["PyYAML>=6.0", "pyarrow>=26.0.0,<27", "Pillow>=10.0", "ImageHash==4.3.2"]
+dependencies = ["PyYAML>=6.0", "pyarrow>=26.0.0,<27", "Pillow>=10.0", "ImageHash==4.3.2", "jsonschema>=4.18,<5"]
 
 [project.scripts]
 latam-preprocess = "preprocessing.cli:main"

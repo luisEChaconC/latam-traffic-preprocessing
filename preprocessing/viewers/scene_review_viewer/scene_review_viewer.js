@@ -16,6 +16,9 @@
   const visiblePreviews = new Set();
   const decodedPreviews = new Set();
   const accepted = new Set();
+  const previouslyReviewed = new Set([...groups].filter(([, members]) =>
+    members.every((id) => images.get(id).review_state === "reviewed")
+  ).map(([id]) => id));
   const operations = [];
   const selectedScenes = new Set();
   const selectedImages = new Set();
@@ -149,7 +152,7 @@
         <button data-select-members="${esc(id)}">Seleccionar todos los miembros</button>
         <button data-clear-members="${esc(id)}">Quitar selección de este grupo</button>
         <button data-accept="${esc(id)}">Aceptar esta membresía</button>
-        <span>${accepted.has(id) ? "Aceptada en esta sesión" : "Pendiente de aceptación"}</span></div>
+        <span>${accepted.has(id) ? "Aceptada en esta sesión" : previouslyReviewed.has(id) ? "Revisada en la revisión base" : "Pendiente de aceptación"}</span></div>
         <div class="image-grid">${members.map(imageCard).join("")}</div></section>`;
     }).join("")}`;
     unassigned.innerHTML = `<h2>Sin grupo (${unassignedIds.size} legibles)</h2><p>Solo se incluyen aquí imágenes legibles aptas para crear un grupo. Cada imagen puede formar un singleton.</p>
@@ -182,7 +185,7 @@
       const viewed = memberIds.filter((id) => displayed.has(id));
       const merged = memberIds;
       const reason = requireReason();
-      sources.forEach((id) => { accepted.delete(id); groups.delete(id); });
+      sources.forEach((id) => { accepted.delete(id); previouslyReviewed.delete(id); groups.delete(id); });
       const newId = await membershipId(merged);
       groups.set(newId, merged);
       await record({ action: "merge", inputSceneIds: sources, inputImageIds: memberIds,
@@ -200,7 +203,7 @@
       if (!moved.length || !remainder.length) throw new Error("La separación necesita dos particiones no vacías.");
       const reason = requireReason();
       const viewed = sourceMembers.filter((id) => displayed.has(id));
-      groups.delete(sceneId); accepted.delete(sceneId);
+      groups.delete(sceneId); accepted.delete(sceneId); previouslyReviewed.delete(sceneId);
       const results = [moved, remainder];
       for (const part of results) groups.set(await membershipId(part), part);
       await record({ action: "split", inputSceneIds: [sceneId], inputImageIds: sourceMembers,
@@ -223,6 +226,7 @@
       const affected = [...sourceMembers, ...targetMembers];
       const viewed = affected.filter((id) => displayed.has(id));
       groups.delete(sourceId); groups.delete(targetId); accepted.delete(sourceId); accepted.delete(targetId);
+      previouslyReviewed.delete(sourceId); previouslyReviewed.delete(targetId);
       const results = [targetMembers.concat(moved)];
       if (sourceRemainder.length) results.push(sourceRemainder);
       for (const part of results) groups.set(await membershipId(part), part);
