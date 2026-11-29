@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import platform
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,6 +27,7 @@ class ExplanationCase:
     prediction_id: str | None
     box_index: int | None
     source_class_id: int | None
+    source_class_candidates: tuple[int, ...]
     target_class_id: int
     bbox_xyxy: tuple[float, float, float, float]
     confidence: float | None
@@ -44,6 +46,17 @@ class ExplanationCase:
         require_integer(self.target_class_id, "target_class_id")
         if self.source_class_id is not None:
             require_integer(self.source_class_id, "source_class_id")
+        if not isinstance(self.source_class_candidates, tuple) or any(
+            type(class_id) is not int or class_id < 0 for class_id in self.source_class_candidates
+        ):
+            raise ValueError("source_class_candidates must be nonnegative class IDs")
+        if tuple(sorted(set(self.source_class_candidates))) != self.source_class_candidates:
+            raise ValueError("source_class_candidates must be unique and sorted")
+        if (
+            self.source_class_id is not None
+            and self.source_class_id not in self.source_class_candidates
+        ):
+            raise ValueError("source_class_id must be an eligible target candidate")
         if self.split != "val" or self.kind not in CASE_KINDS:
             raise ValueError("Explanation cases must be supported validation matches")
         validate_box(self.bbox_xyxy, self.image_width, self.image_height)
@@ -51,6 +64,8 @@ class ExplanationCase:
         if self.kind in ("tp", "fp"):
             require_text(self.prediction_id, "prediction_id")
             require_integer(self.source_class_id, "source_class_id")
+            if self.source_class_candidates != (self.source_class_id,):
+                raise ValueError("Detection cases require their single source class candidate")
             if type(self.confidence) not in (int, float) or not math.isfinite(self.confidence):
                 raise ValueError("Detection cases require a finite prediction confidence")
             if not 0 <= self.confidence <= 1:
@@ -77,8 +92,11 @@ class ExplanationTarget:
         "ground_truth_conditioned_candidate",
     ]
     association_iou: float | None
+    source_class_id: int | None
 
     def __post_init__(self):
+        if self.source_class_id is not None:
+            require_integer(self.source_class_id, "target source_class_id")
         if self.score_rule not in (
             "raw_class_probability",
             "same_class_detection_confidence",
@@ -136,7 +154,10 @@ class ExplanationRequest:
                 if self.case.kind == "fn"
                 else ("raw_class_probability", "unique_post_nms_raw_candidate")
             )
-            if (self.target.score_rule, self.target.association_rule) != expected:
+            if (
+                self.target.score_rule,
+                self.target.association_rule,
+            ) != expected or self.target.source_class_id != self.case.source_class_id:
                 raise ValueError("Grad-CAM target rules do not match the selected case")
         if self.method == "lime":
             expected = (
@@ -146,6 +167,15 @@ class ExplanationRequest:
             )
             if self.target.association_rule != expected:
                 raise ValueError("LIME requires an association rule appropriate to its case")
+            if self.target.source_class_id is None:
+                raise ValueError("LIME requires an explicit detector source class")
+            if self.target.source_class_id not in self.case.source_class_candidates:
+                raise ValueError("LIME source class is not mapped to the selected target class")
+            if (
+                self.case.source_class_id is not None
+                and self.target.source_class_id != self.case.source_class_id
+            ):
+                raise ValueError("LIME source class disagrees with the selected case")
             if self.case.kind == "fn" and self.target.association_iou is None:
                 raise ValueError(
                     "LIME false-negative association requires an explicit IoU threshold"
@@ -197,11 +227,13 @@ def _case_from_match(match, images, predictions, config):
         target_id = match["class_id"]
         sources = [source for source, target in config.class_mapping.items() if target == target_id]
         source_id = sources[0] if len(sources) == 1 else None
+        source_candidates = tuple(sorted(sources))
         bbox = truth.bbox_xyxy
         confidence = None
     else:
         target_id = prediction.target_class_id
         source_id = prediction.source_class_id
+        source_candidates = (source_id,)
         bbox = prediction.bbox_xyxy
         confidence = prediction.confidence
 
@@ -220,6 +252,7 @@ def _case_from_match(match, images, predictions, config):
         prediction_id,
         box_index,
         source_id,
+        source_candidates,
         target_id,
         tuple(bbox),
         confidence,
@@ -233,7 +266,7 @@ def select_cases(run_directory, *, kind=None, limit=None, case_ids=()):
     export = read_export(config.export_dir)
     capture, _ = read_capture(root / "val/predictions.json", export, config, "val")
     device = capture["inference"]["device_requested"]
-    environment = capture["environment"]
+    baseline_environment = capture["environment"]
     predictions = {
         row["prediction_id"]: row for image in capture["images"] for row in image["predictions"]
     }
@@ -263,13 +296,40 @@ def select_cases(run_directory, *, kind=None, limit=None, case_ids=()):
     else:
         selected = [case for case in cases if case.kind == kind][:limit]
 
-    return verification, config, export, tuple(selected), device, environment
+    return verification, config, export, tuple(selected), device, baseline_environment
+
+
+def _explanation_runtime(device):
+    import cv2
+    import torch
+    import torchvision
+    import ultralytics
+    from PIL import __version__ as pillow_version
+
+    return {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "ultralytics": ultralytics.__version__,
+        "torch": torch.__version__,
+        "torchvision": torchvision.__version__,
+        "opencv": cv2.__version__,
+        "pillow": pillow_version,
+        "cuda_runtime": torch.version.cuda or "none",
+        "cuda_available": torch.cuda.is_available(),
+        "requested_device": device,
+    }
+
+
+def _explanation_code_sha256():
+    root = Path(__file__).resolve().parent
+    names = ("cli.py", "explainability.py", "gradcam.py")
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in names}
 
 
 def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, seed=0):
     if method not in ("gradcam", "lime"):
         raise ValueError("Unsupported explanation method")
-    verification, config, export, cases, device, environment = select_cases(
+    verification, config, export, cases, device, baseline_environment = select_cases(
         run_directory, kind=kind, limit=limit, case_ids=case_ids
     )
     if not cases:
@@ -297,10 +357,14 @@ def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, 
                     "ground_truth_conditioned_class_probability",
                     "ground_truth_conditioned_candidate",
                     None,
+                    case.source_class_id,
                 )
                 if case.kind == "fn"
                 else ExplanationTarget(
-                    "raw_class_probability", "unique_post_nms_raw_candidate", None
+                    "raw_class_probability",
+                    "unique_post_nms_raw_candidate",
+                    None,
+                    case.source_class_id,
                 )
             )
             request = ExplanationRequest(
@@ -337,7 +401,9 @@ def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, 
                 "precision": config.precision,
                 "preprocessing": config.preprocessing,
             },
-            "environment": environment,
+            "environment": _explanation_runtime(device),
+            "baseline_environment": baseline_environment,
+            "explanation_code_sha256": _explanation_code_sha256(),
             "selection": {"split": "val", "case_ids": [case.case_id for case in cases]},
             "cases": records,
             "limitations": [
