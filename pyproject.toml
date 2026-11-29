@@ -15,6 +15,7 @@ latam-experiment = "experiments.cli:main"
 
 [project.optional-dependencies]
 dev = ["ruff>=0.9"]
+scenes = ["numpy>=1.26,<3", "hdbscan==0.8.44", "torch>=2.4", "torchvision>=0.19"]
 experiments = ["ultralytics==8.4.220"]
 
 [tool.setuptools.packages.find]

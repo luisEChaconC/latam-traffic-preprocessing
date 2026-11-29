@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .cvat_exchange import export_edit_request, import_edited_annotations
 from .runner import run_inventory, run_provisional_pipeline
+from .scenes import extract_scene_features, run_scene_grouping
 
 
 def main(argv=None):
@@ -45,6 +46,33 @@ def main(argv=None):
     provisional.add_argument("--test-fraction", required=True, type=float)
     provisional.add_argument("--duplicate-application", type=Path)
     provisional.add_argument("--copy-images", action="store_true")
+    extract = commands.add_parser("scene-extract", help="Extract reusable scene embeddings")
+    group = commands.add_parser("scene-group", help="Group retained images using saved embeddings")
+
+    for command in (extract, group):
+        for name in ("manifest", "selection", "output"):
+            command.add_argument(f"--{name}", required=True, type=Path)
+
+    for name in ("root", "weights"):
+        extract.add_argument(f"--{name}", required=True, type=Path)
+
+    for name in ("model", "weights-sha256", "model-revision"):
+        extract.add_argument(f"--{name}", required=True)
+
+    extract.add_argument("--model-source", type=Path)
+    extract.add_argument("--device", default="cpu")
+    extract.add_argument("--batch-size", type=int, default=16)
+    group.add_argument("--features", required=True, type=Path)
+
+    for name in ("min-cluster-size", "min-samples", "control-count"):
+        group.add_argument(f"--{name}", required=True, type=int)
+
+    for name in ("weak-membership", "max-group-radius", "neighbor-distance"):
+        group.add_argument(f"--{name}", required=True, type=float)
+
+    group.add_argument("--cache", type=Path)
+    group.add_argument("--duplicates", type=Path)
+    group.add_argument("--jobs", type=int, default=1)
     cvat_export = commands.add_parser("cvat-export", help="Package explicit correction edit cases")
     cvat_export.add_argument("--request", required=True, type=Path)
     cvat_export.add_argument("--output", required=True, type=Path)
@@ -91,9 +119,41 @@ def main(argv=None):
                 duplicate_application=args.duplicate_application,
                 copy_images=args.copy_images,
             )
+        elif args.command == "scene-extract":
+            extract_scene_features(
+                args.root,
+                args.manifest,
+                args.selection,
+                args.output,
+                model=args.model,
+                weights=args.weights,
+                weights_sha256=args.weights_sha256,
+                model_revision=args.model_revision,
+                model_source=args.model_source,
+                device=args.device,
+                batch_size=args.batch_size,
+            )
+            result = {"features": str(args.output / "features.json")}
+        elif args.command == "scene-group":
+            revision = run_scene_grouping(
+                args.manifest,
+                args.selection,
+                args.features,
+                args.output,
+                min_cluster_size=args.min_cluster_size,
+                min_samples=args.min_samples,
+                weak_membership=args.weak_membership,
+                max_group_radius=args.max_group_radius,
+                neighbor_distance=args.neighbor_distance,
+                control_count=args.control_count,
+                jobs=args.jobs,
+                cache=args.cache,
+                duplicates=args.duplicates,
+            )
+            result = {"revision": revision}
         elif args.command == "cvat-export":
             result = {"exchange_manifest": str(export_edit_request(args.request, args.output))}
-        else:
+        elif args.command == "cvat-import":
             result = {
                 "validated_edit": str(
                     import_edited_annotations(
