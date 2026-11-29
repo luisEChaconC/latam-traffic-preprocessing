@@ -2,6 +2,8 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+SUPPORTED_ARCHITECTURES = frozenset({"yolov8s", "yolo11s", "yolo26s"})
+
 
 def require_text(value, name):
     if not isinstance(value, str) or not value.strip():
@@ -105,8 +107,12 @@ class BaselineConfig:
             "preprocessing",
         ):
             require_text(getattr(self, name), name)
-        if self.architecture != "yolov8s" or type(self.schema_version) is not int:
-            raise ValueError("Only version-1 YOLOv8s baseline configurations are supported")
+        if (
+            not isinstance(self.architecture, str)
+            or self.architecture not in SUPPORTED_ARCHITECTURES
+            or type(self.schema_version) is not int
+        ):
+            raise ValueError("Unsupported baseline detection architecture")
         if self.schema_version != 1:
             raise ValueError("Unsupported configuration schema version")
         if (

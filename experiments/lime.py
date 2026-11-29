@@ -125,7 +125,7 @@ class LimeStrategy:
 
             if digest(checkpoint) != config.checkpoint_sha256:
                 raise ValueError("Checkpoint digest changed during loading")
-            _validate_model(self.model, config.checkpoint_classes)
+            _validate_model(self.model, config.checkpoint_classes, config.architecture)
         elif self.checkpoint != checkpoint:
             raise ValueError("One LIME strategy cannot explain multiple checkpoints")
 
@@ -207,8 +207,11 @@ class LimeStrategy:
             color = (0, 220, 0) if feature_weights[segment_id] >= 0 else (0, 0, 220)
             region = segment_map == segment_id
             overlay[region] = cv2.addWeighted(
-                overlay[region], 1 - 0.4 * strength, np.full_like(overlay[region], color),
-                0.4 * strength, 0,
+                overlay[region],
+                1 - 0.4 * strength,
+                np.full_like(overlay[region], color),
+                0.4 * strength,
+                0,
             )
 
         box = tuple(round(value) for value in case.bbox_xyxy)
@@ -279,6 +282,7 @@ def _predict_perturbed(model, pixels, image, config, device):
         quantize=16 if config.precision == "float16" else 32,
         conf=config.confidence_floor,
         iou=config.nms_iou,
+        nms=True,
         agnostic_nms=config.class_agnostic_nms,
         max_det=config.max_detections,
         classes=None,
@@ -292,7 +296,7 @@ def _predict_perturbed(model, pixels, image, config, device):
     )
 
     if len(results) != 1 or results[0].orig_shape != (image.height, image.width):
-        raise ValueError("Perturbed YOLOv8s output has unexpected image coordinates")
+        raise ValueError("Perturbed detector output has unexpected image coordinates")
 
     boxes = results[0].boxes
 
