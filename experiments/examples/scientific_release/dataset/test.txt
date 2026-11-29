@@ -1,2 +1,0 @@
-./images/img-l1.png
-./images/img-n1.png

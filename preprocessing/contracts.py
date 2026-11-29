@@ -261,7 +261,7 @@ class SplitAssignment:
 
 
 @dataclass(frozen=True)
-class ScientificAssignment:
+class ExperimentalPartitionAssignment:
     image_id: str
     image_sha256: str
     group_id: str
@@ -273,9 +273,11 @@ class ScientificAssignment:
         if any(
             type(value) is not str or not value.strip() for value in (self.image_id, self.group_id)
         ):
-            raise ValueError("Scientific assignments require nonempty image and group IDs")
+            raise ValueError(
+                "Experimental partition assignments require nonempty image and group IDs"
+            )
         if self.partition not in ("Development", "Test-LATAM", "Test-non-LATAM"):
-            raise ValueError("Unknown scientific partition")
+            raise ValueError("Unknown experimental partition")
         if self.original_split is not None and type(self.original_split) is not str:
             raise ValueError("original_split must be text or null")
         if self.validation_fold is not None and type(self.validation_fold) is not int:

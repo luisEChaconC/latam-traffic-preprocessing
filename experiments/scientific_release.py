@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from preprocessing.contracts import ScientificAssignment
+from preprocessing.contracts import ExperimentalPartitionAssignment
 from preprocessing.storage import read_records
 
 _PARTITIONS = ("Development", "Test-LATAM", "Test-non-LATAM")
@@ -312,7 +312,7 @@ def read_development_fold(
     assignment_ref = release["assignments_ref"]
 
     if (
-        assignment_ref.get("record_type") != "ScientificAssignment"
+        assignment_ref.get("record_type") != "ExperimentalPartitionAssignment"
         or type(assignment_ref.get("record_count")) is not int
         or assignment_ref["record_count"] < 1
     ):
@@ -342,7 +342,7 @@ def read_development_fold(
                 raise ValueError(f"Scientific evidence must be a versioned JSON object: {name}")
 
     images = _verify_export(export_path, release["label_integrity"])
-    assignments = list(read_records(assignment_path, ScientificAssignment))
+    assignments = list(read_records(assignment_path, ExperimentalPartitionAssignment))
 
     if len(assignments) != assignment_ref.get("record_count"):
         raise ValueError("Scientific assignment row count mismatch")

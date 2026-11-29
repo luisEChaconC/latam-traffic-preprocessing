@@ -1,3 +1,0 @@
-./images/img-a1.png
-./images/img-b1.png
-./images/img-b2.png
