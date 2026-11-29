@@ -299,3 +299,10 @@ class SceneAssignment:
     method: str
     evidence_ref: str
     review_state: Literal["proposed", "reviewed", "unresolved"]
+
+
+@dataclass(frozen=True)
+class SceneEmbeddingRow:
+    image_id: str
+    row_index: int
+    image_sha256: str
