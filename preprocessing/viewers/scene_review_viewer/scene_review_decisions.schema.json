@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latam-traffic-preprocessing.local/schemas/scene-review-decisions-v1.json",
+  "title": "Unapplied scene review proposals",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "schema_version", "identity_rule", "status", "base_revision", "viewer_snapshot_id", "session_id", "operations"],
+  "properties": {
+    "schema": {"const": "scene-review-decisions"},
+    "schema_version": {"const": 1},
+    "identity_rule": {"const": "scene-v1-membership-sha256"},
+    "status": {"const": "unapplied_proposals"},
+    "base_revision": {"type": "string", "minLength": 1},
+    "viewer_snapshot_id": {"$ref": "#/$defs/sha256"},
+    "session_id": {"type": "string", "minLength": 1},
+    "operations": {"type": "array", "items": {"$ref": "#/$defs/operation"}}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "sceneId": {"type": "string", "pattern": "^scene-v1-[a-f0-9]{64}$"},
+    "idList": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "resultingGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scene_id", "image_ids"],
+      "properties": {
+        "scene_id": {"$ref": "#/$defs/sceneId"},
+        "image_ids": {"$ref": "#/$defs/idList", "minItems": 1}
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sequence", "operation_id", "action", "input_scene_ids", "input_image_ids", "consumed_scene_ids", "scene_lineage", "affected_image_ids", "grouping_reasons", "evidence_handling", "reason", "resulting_groups", "accepted_scene_ids", "review_coverage", "acceptance"],
+      "properties": {
+        "sequence": {"type": "integer", "minimum": 1},
+        "operation_id": {"type": "string", "minLength": 1},
+        "action": {"enum": ["accept", "merge", "split", "reassign", "create_group"]},
+        "input_scene_ids": {"$ref": "#/$defs/idList"},
+        "input_image_ids": {"$ref": "#/$defs/idList"},
+        "consumed_scene_ids": {"$ref": "#/$defs/idList"},
+        "scene_lineage": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["from_scene_id", "to_scene_ids"],
+            "properties": {"from_scene_id": {"$ref": "#/$defs/sceneId"}, "to_scene_ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/sceneId"}}}
+          }
+        },
+        "affected_image_ids": {"$ref": "#/$defs/idList"},
+        "grouping_reasons": {"$ref": "#/$defs/idList"},
+        "evidence_handling": {"type": "string"},
+        "reason": {"type": "string", "minLength": 1},
+        "resulting_groups": {"type": "array", "items": {"$ref": "#/$defs/resultingGroup"}},
+        "accepted_scene_ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/sceneId"}},
+        "review_coverage": {
+          "type": "object", "additionalProperties": false,
+          "required": ["displayed_image_ids", "scope"],
+          "properties": {"displayed_image_ids": {"$ref": "#/$defs/idList"}, "scope": {"enum": ["sampled", "exhaustive"]}}
+        },
+        "acceptance": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "object", "additionalProperties": false, "required": ["basis", "scene_id"], "properties": {"basis": {"enum": ["sampled", "exhaustive"]}, "scene_id": {"$ref": "#/$defs/sceneId"}}}
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+:root { color-scheme: light; font: 16px/1.45 system-ui, sans-serif; color: #202124; background: #f5f6f8; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { position: sticky; top: 0; z-index: 2; padding: 1rem 2rem; background: #fff; border-bottom: 1px solid #d8dce2; box-shadow: 0 2px 8px #0001; }
+header h1 { margin: 0; font-size: 1.45rem; }
+header p { margin: .35rem 0 .65rem; }
+main { max-width: 1500px; padding: 1rem 2rem 4rem; margin: auto; }
+button, select, input { font: inherit; }
+button { padding: .55rem .85rem; border: 1px solid #727985; border-radius: .4rem; background: #fff; cursor: pointer; }
+button:hover { background: #edf2fa; }
+#download { color: #fff; background: #174ea6; border-color: #174ea6; }
+#status { display: inline-block; margin-left: .5rem; color: #174ea6; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: 1rem; background: #fff; border: 1px solid #d8dce2; border-radius: .55rem; }
+.toolbar label { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+#reason { width: min(30rem, 75vw); padding: .5rem; }
+details { margin: .65rem 0 1.3rem; padding: .7rem 1rem; background: #fff; border-radius: .45rem; }
+h2 { margin: 1.5rem 0 .7rem; }
+.scene { margin: 1rem 0 1.5rem; padding: 1rem; background: #fff; border: 1px solid #d8dce2; border-radius: .6rem; }
+.scene-head h3 { display: inline-block; margin: .4rem .5rem; overflow-wrap: anywhere; font-size: 1rem; }
+.scene-head h3 span { margin-left: .45rem; color: #5f6368; font-weight: 400; }
+.scene-head p { margin: .25rem 0; color: #4c5158; }
+.image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .75rem; margin-top: .75rem; }
+.image-card { min-width: 0; padding: .5rem; border: 1px solid #e0e3e7; border-radius: .45rem; }
+.preview { display: block; width: 100%; height: 205px; object-fit: contain; background: #181818; }
+.missing { display: grid; height: 205px; place-content: center; text-align: center; color: #6b3030; background: #fce8e6; }
+.image-info { margin: .45rem 0; overflow-wrap: anywhere; color: #51565e; font-size: .88rem; }
+.image-info strong { color: #202124; }
+.image-evidence { margin: .45rem 0; padding: .4rem .55rem; border-left: 3px solid #d59b23; background: #fff8e1; font-size: .86rem; overflow-wrap: anywhere; }
+.image-evidence p { margin: .2rem 0; }
+.pick { display: block; padding: .3rem 0; }
+@media (max-width: 650px) { header { padding: .8rem; } main { padding: .5rem .65rem 3rem; } .preview { height: 175px; } }
