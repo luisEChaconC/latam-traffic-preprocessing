@@ -3,6 +3,7 @@ import json
 import logging
 from pathlib import Path
 
+from .cvat_exchange import export_edit_request, import_edited_annotations
 from .runner import run_inventory, run_provisional_pipeline
 from .scenes import extract_scene_features, run_scene_grouping
 
@@ -72,6 +73,22 @@ def main(argv=None):
     group.add_argument("--cache", type=Path)
     group.add_argument("--duplicates", type=Path)
     group.add_argument("--jobs", type=int, default=1)
+    cvat_export = commands.add_parser("cvat-export", help="Package explicit correction edit cases")
+    cvat_export.add_argument("--request", required=True, type=Path)
+    cvat_export.add_argument("--output", required=True, type=Path)
+    cvat_import = commands.add_parser(
+        "cvat-import", help="Validate returned edits without applying them"
+    )
+    cvat_import.add_argument("--return-zip", required=True, type=Path)
+    cvat_import.add_argument("--exchange", required=True, type=Path)
+    cvat_import.add_argument(
+        "--current-base",
+        required=True,
+        type=Path,
+        help="JSON reference with absolute path and sha256",
+    )
+    cvat_import.add_argument("--output", required=True, type=Path)
+    cvat_import.add_argument("--import-revision", type=int, default=1)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
@@ -117,7 +134,7 @@ def main(argv=None):
                 batch_size=args.batch_size,
             )
             result = {"features": str(args.output / "features.json")}
-        else:
+        elif args.command == "scene-group":
             revision = run_scene_grouping(
                 args.manifest,
                 args.selection,
@@ -134,6 +151,20 @@ def main(argv=None):
                 duplicates=args.duplicates,
             )
             result = {"revision": revision}
+        elif args.command == "cvat-export":
+            result = {"exchange_manifest": str(export_edit_request(args.request, args.output))}
+        elif args.command == "cvat-import":
+            result = {
+                "validated_edit": str(
+                    import_edited_annotations(
+                        args.return_zip,
+                        args.exchange,
+                        json.loads(args.current_base.read_text(encoding="utf-8")),
+                        args.output,
+                        import_revision=args.import_revision,
+                    )
+                )
+            }
     except (OSError, ValueError, ImportError) as exc:
         parser.exit(1, f"{args.command.capitalize()} failed: {exc}\n")
 

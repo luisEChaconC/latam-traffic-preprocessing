@@ -11,13 +11,15 @@ dependencies = ["PyYAML>=6.0", "pyarrow>=26.0.0,<27", "Pillow>=10.0", "ImageHash
 
 [project.scripts]
 latam-preprocess = "preprocessing.cli:main"
+latam-experiment = "experiments.cli:main"
 
 [project.optional-dependencies]
 dev = ["ruff>=0.9"]
 scenes = ["numpy>=1.26,<3", "hdbscan==0.8.44", "torch>=2.4", "torchvision>=0.19"]
+experiments = ["ultralytics==8.4.220"]
 
 [tool.setuptools.packages.find]
-include = ["preprocessing*"]
+include = ["preprocessing*", "experiments*"]
 
 [tool.setuptools.package-data]
 "preprocessing.viewers.duplicate_label_viewer" = ["*.css", "*.js"]
