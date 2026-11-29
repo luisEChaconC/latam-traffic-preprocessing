@@ -332,7 +332,9 @@ def _explanation_code_sha256():
     }
 
 
-def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, seed=0):
+def explain_cases(
+    run_directory, *, kind=None, limit=None, case_ids=(), method, seed=0, parameters=None
+):
     if method not in ("gradcam", "lime"):
         raise ValueError("Unsupported explanation method")
     verification, config, export, cases, device, baseline_environment = select_cases(
@@ -340,16 +342,21 @@ def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, 
     )
     if not cases:
         raise ValueError("Case selection returned no cases")
-    if method == "lime":
-        raise ValueError("LIME is not implemented in this delivery")
+    if method == "gradcam":
+        from .gradcam import GradCAMStrategy
 
-    from .gradcam import GradCAMStrategy
+        strategy = GradCAMStrategy()
+        explanation_parameters = {}
+    else:
+        from .lime import LimeStrategy, validate_lime_parameters
+
+        strategy = LimeStrategy()
+        explanation_parameters = validate_lime_parameters(parameters or {})
 
     root = Path(run_directory)
     output_root = root / "explanations"
     if output_root.exists() or output_root.is_symlink():
         raise FileExistsError(output_root)
-    strategy = GradCAMStrategy()
     records = []
     images = {image.image_id: image for image in export.images}
 
@@ -358,27 +365,64 @@ def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, 
 
         for case in cases:
             path = staging / f"{hashlib.sha256(case.case_id.encode()).hexdigest()}.png"
-            target = (
-                ExplanationTarget(
-                    "ground_truth_conditioned_class_probability",
-                    "ground_truth_conditioned_candidate",
+            if method == "lime" and case.kind == "fn" and case.source_class_id is None:
+                record = ExplanationRecord(
+                    1,
+                    case,
+                    method,
+                    "unsupported",
+                    {
+                        "score_rule": "ground_truth_conditioned_class_probability",
+                        "association_rule": "ground_truth_conditioned_candidate",
+                        "source_class_candidates": case.source_class_candidates,
+                    },
+                    {"seed": seed, **explanation_parameters},
                     None,
-                    case.source_class_id,
-                )
-                if case.kind == "fn"
-                else ExplanationTarget(
-                    "raw_class_probability",
-                    "unique_post_nms_raw_candidate",
                     None,
-                    case.source_class_id,
+                    "False-negative target is unsupported because no unique source class maps to "
+                    "the ground-truth class.",
                 )
-            )
+                records.append(asdict(record))
+                continue
+
+            if method == "lime":
+                target = (
+                    ExplanationTarget(
+                        "ground_truth_conditioned_class_probability",
+                        "ground_truth_conditioned_candidate",
+                        explanation_parameters["association_iou"],
+                        case.source_class_id,
+                    )
+                    if case.kind == "fn"
+                    else ExplanationTarget(
+                        "same_class_detection_confidence",
+                        "same_class_max_iou_to_original_box",
+                        explanation_parameters["association_iou"],
+                        case.source_class_id,
+                    )
+                )
+            else:
+                target = (
+                    ExplanationTarget(
+                        "ground_truth_conditioned_class_probability",
+                        "ground_truth_conditioned_candidate",
+                        None,
+                        case.source_class_id,
+                    )
+                    if case.kind == "fn"
+                    else ExplanationTarget(
+                        "raw_class_probability",
+                        "unique_post_nms_raw_candidate",
+                        None,
+                        case.source_class_id,
+                    )
+                )
             request = ExplanationRequest(
                 1,
                 case,
                 method,
                 target,
-                {},
+                explanation_parameters,
                 seed,
             )
             record = strategy.explain(request, (config, images[case.image_id], path, device))
@@ -404,6 +448,10 @@ def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, 
             "inference": {
                 "device": device,
                 "imgsz": config.imgsz,
+                "confidence_floor": config.confidence_floor,
+                "nms_iou": config.nms_iou,
+                "max_detections": config.max_detections,
+                "class_agnostic_nms": config.class_agnostic_nms,
                 "precision": config.precision,
                 "preprocessing": config.preprocessing,
             },
@@ -416,6 +464,8 @@ def explain_cases(run_directory, *, kind=None, limit=None, case_ids=(), method, 
                 "Provisional positive-only evaluation; explanations are diagnostic, not causal "
                 "evidence.",
                 "False-negative Grad-CAM is recorded as unsupported in this delivery.",
+                "LIME uses deterministic grid segments and a local weighted linear surrogate; "
+                "perturbation scores are tied to the selected class and original box by IoU.",
             ],
         }
         with (staging / "manifest.json").open("x", encoding="utf-8") as stream:
