@@ -200,6 +200,10 @@ def capture_predictions(config, split, output_path, *, device):
     if digest(checkpoint) != config.checkpoint_sha256:
         raise ValueError("Checkpoint changed before loading")
 
+    # Preserve the full range of seeds accepted by BaselineConfig.
+    torch_seed = config.seed % (1 << 64)
+    torch.manual_seed(torch_seed)
+
     model = ultralytics.YOLO(str(checkpoint))
 
     if digest(checkpoint) != config.checkpoint_sha256:
@@ -244,6 +248,7 @@ def capture_predictions(config, split, output_path, *, device):
         "target_classes": export.classes,
         "configuration": asdict(config),
         "inference": {
+            "torch_seed": torch_seed,
             "device": str(runtime_device),
             "device_requested": device,
             "effective_imgsz": list(model.predictor.imgsz),
