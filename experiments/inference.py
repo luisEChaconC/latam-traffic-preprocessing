@@ -177,29 +177,16 @@ def _write_capture(path, payload):
             temporary.unlink()
 
 
-def capture_predictions(config, split, output_path, *, device):
-    # Capture one explicitly selected saved partition and publish one JSON artifact.
-    if split not in ("val", "test"):
-        raise ValueError("Prediction capture requires val or test")
-
+def _validate_device(device):
     require_text(device, "device")
     cuda_index = device.removeprefix("cuda:")
 
     if device != "cpu" and not (cuda_index.isascii() and cuda_index.isdecimal()):
         raise ValueError("Expected cpu or a single CUDA device index")
 
-    output_path = Path(output_path)
 
-    if output_path.exists() or output_path.is_symlink():
-        raise FileExistsError(output_path)
-    if not output_path.parent.is_dir():
-        raise FileNotFoundError(output_path.parent)
-
-    export = validate_inputs(config)
-
-    if device == "cpu" and config.precision == "float16":
-        raise ValueError("Float16 prediction capture requires CUDA")
-
+def _load_model(config, device):
+    _validate_device(device)
     checkpoint = Path(config.checkpoint).resolve()
 
     if checkpoint.suffix != ".pt":
@@ -231,20 +218,31 @@ def capture_predictions(config, split, output_path, *, device):
 
     _validate_model(model, config.checkpoint_classes, config.architecture)
 
-    images = []
+    return model, torch_seed, cv2, torch, torchvision, ultralytics, pillow_version
+
+
+def _capture_images(config, export, images, *, device, model, split):
+    images = tuple(images)
+    expected_images = {image.image_id: image for image in export.images if image.split == split}
+
+    if not images or {image.image_id for image in images} != expected_images.keys():
+        raise ValueError("Inference images must cover the selected partition exactly")
+    if any(
+        image.split != split or expected_images.get(image.image_id) != image for image in images
+    ):
+        raise ValueError("Inference images disagree with the selected export partition")
+
+    image_rows = []
     all_predictions = []
 
-    for image in export.images:
-        if image.split != split:
-            continue
-
+    for image in images:
         predictions = _predict_image(model, image, config, device)
 
         if model.predictor.model.fp16 != (config.precision == "float16"):
             raise ValueError("Backend precision disagrees with baseline configuration")
 
         all_predictions.extend(predictions)
-        images.append(
+        image_rows.append(
             {
                 "image_id": image.image_id,
                 "width": image.width,
@@ -256,17 +254,18 @@ def capture_predictions(config, split, output_path, *, device):
 
     validate_predictions(all_predictions, export, config, split)
 
+    return image_rows, all_predictions
+
+
+def _capture_metadata(
+    model, device, torch_seed, cv2, torch, torchvision, ultralytics, pillow_version
+):
     runtime_device = model.predictor.device
+
     if runtime_device.type not in ("cpu", "cuda"):
         raise ValueError("Prediction capture requires a CPU or CUDA device")
 
-    payload = {
-        "schema_version": 1,
-        "provisional": True,
-        "split": split,
-        "export_sha256": export.export_sha256,
-        "target_classes": export.classes,
-        "configuration": asdict(config),
+    return {
         "inference": {
             "torch_seed": torch_seed,
             "device": str(runtime_device),
@@ -305,7 +304,68 @@ def capture_predictions(config, split, output_path, *, device):
                 else None
             ),
         },
-        "images": images,
+    }
+
+
+def capture_partition_images(config, export, images, *, device):
+    _validate_device(device)
+
+    if device == "cpu" and config.precision == "float16":
+        raise ValueError("Float16 prediction capture requires CUDA")
+
+    model, torch_seed, cv2, torch, torchvision, ultralytics, pillow_version = _load_model(
+        config, device
+    )
+    image_rows, predictions = _capture_images(
+        config, export, images, device=device, model=model, split="val"
+    )
+    metadata = _capture_metadata(
+        model, device, torch_seed, cv2, torch, torchvision, ultralytics, pillow_version
+    )
+
+    return image_rows, predictions, metadata
+
+
+def capture_predictions(config, split, output_path, *, device):
+    # Capture one explicitly selected saved partition and publish one JSON artifact.
+    if split not in ("val", "test"):
+        raise ValueError("Prediction capture requires val or test")
+
+    _validate_device(device)
+
+    output_path = Path(output_path)
+
+    if output_path.exists() or output_path.is_symlink():
+        raise FileExistsError(output_path)
+    if not output_path.parent.is_dir():
+        raise FileNotFoundError(output_path.parent)
+
+    export = validate_inputs(config)
+
+    if device == "cpu" and config.precision == "float16":
+        raise ValueError("Float16 prediction capture requires CUDA")
+
+    model, torch_seed, cv2, torch, torchvision, ultralytics, pillow_version = _load_model(
+        config, device
+    )
+    selected_images = tuple(image for image in export.images if image.split == split)
+    image_rows, _ = _capture_images(
+        config, export, selected_images, device=device, model=model, split=split
+    )
+    metadata = _capture_metadata(
+        model, device, torch_seed, cv2, torch, torchvision, ultralytics, pillow_version
+    )
+
+    payload = {
+        "schema_version": 1,
+        "provisional": True,
+        "split": split,
+        "export_sha256": export.export_sha256,
+        "target_classes": export.classes,
+        "configuration": asdict(config),
+        "inference": metadata["inference"],
+        "environment": metadata["environment"],
+        "images": image_rows,
     }
 
     _write_capture(output_path, payload)
