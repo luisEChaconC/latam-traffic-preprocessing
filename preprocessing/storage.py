@@ -22,6 +22,8 @@ from .contracts import (
     Issue,
     MappingAction,
     ReviewItem,
+    SceneAssignment,
+    SceneEmbeddingRow,
     SourceFile,
     SplitAssignment,
 )
@@ -38,6 +40,8 @@ Record = TypeVar(
     DuplicateDecision,
     ImageDecision,
     ReviewItem,
+    SceneAssignment,
+    SceneEmbeddingRow,
     SplitAssignment,
 )
 
@@ -67,6 +71,8 @@ _SPECS = {
     ),
     ImageDecision: "image_id:s action:s reason:s decision_ref:s",
     SplitAssignment: "image_id:s split:split",
+    SceneEmbeddingRow: "image_id:s row_index:i image_sha256:s",
+    SceneAssignment: "image_id:s scene_id:s? method:s evidence_ref:s review_state:scene_state",
     ReviewItem: (
         "review_id:s kind:s image_ids:strings annotation_ids:strings subject_ref:s "
         "base_artifact_ref:s reason:s"
@@ -78,6 +84,7 @@ _TYPES = {
     "b": pa.bool_(),
     "action": pa.string(),
     "split": pa.string(),
+    "scene_state": pa.string(),
     "strings": pa.list_(pa.field("element", pa.string(), nullable=False)),
     "box": pa.list_(pa.field("element", pa.float64(), nullable=False), 4),
 }
@@ -113,6 +120,8 @@ def _validate(value, kind, context, *, reading=False):
 
     if kind == "s":
         valid = type(value) is str
+    elif kind == "scene_state":
+        valid = type(value) is str and value in ("proposed", "reviewed", "unresolved")
     elif kind == "split":
         valid = type(value) is str and value in ("train", "val", "test")
     elif kind == "i":
