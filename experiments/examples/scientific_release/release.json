@@ -1,0 +1,67 @@
+{
+  "acceptance_status": "candidate",
+  "assignments_ref": {
+    "path": "scientific_assignments.parquet",
+    "record_count": 6,
+    "record_type": "ScientificAssignment",
+    "schema_version": "1",
+    "sha256": "32173479b97db1260df27e28d789df75ada28e5341fde0a34eeda77dc9355982"
+  },
+  "dataset_export_ref": {
+    "path": "dataset/export.json",
+    "sha256": "54d38ad9698b123229897807dc208b1483cbf2cee633ffdb665acb976f275fb6"
+  },
+  "fold_count": 2,
+  "grouping_evidence_refs": [
+    {
+      "path": "grouping_evidence.json",
+      "sha256": "91b49d92c9444c4847fb5ff512e1e47835e2bc02a4b357efb110b3d6515ee850"
+    }
+  ],
+  "label_integrity": {
+    "algorithm": "sha256",
+    "artifact": "dataset_export.outputs.labels",
+    "file_count": 6,
+    "scope": "sorted filename:sha256 lines encoded as UTF-8 with LF separators and no trailing LF",
+    "sha256": "4daaff20d154eb016af392e24b5ff19e3580e9214a0dd3687de3c6fe526f7a42"
+  },
+  "leakage_audit_ref": {
+    "path": "leakage_audit.json",
+    "schema_version": 1,
+    "sha256": "7d038d36dd7b74a9bf2ff60226e43e5988a49c685f7398b862042eb3dcb352f0"
+  },
+  "limitations": [
+    "Synthetic plumbing fixture only; not a real dataset or scientific result."
+  ],
+  "locked_partitions": {
+    "Test-LATAM": true,
+    "Test-non-LATAM": true
+  },
+  "partition_counts": {
+    "Development": {
+      "group_count": 2,
+      "image_count": 4
+    },
+    "Test-LATAM": {
+      "group_count": 1,
+      "image_count": 1
+    },
+    "Test-non-LATAM": {
+      "group_count": 1,
+      "image_count": 1
+    }
+  },
+  "partition_evidence_refs": [
+    {
+      "path": "partition_evidence.json",
+      "sha256": "749118f24bf3eada4590bf7dae9876a4eb9168c8752996e2ab137f821866ec0d"
+    }
+  ],
+  "producer": "scientific-dataset-release-v1",
+  "schema_version": 1,
+  "support_tables_ref": {
+    "path": "support_tables.json",
+    "schema_version": 1,
+    "sha256": "b30879417aec4d27c10a9051266e29ef8c295ac4f9023dc9a33ed3baa3629525"
+  }
+}

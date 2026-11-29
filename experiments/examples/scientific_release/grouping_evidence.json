@@ -1,0 +1,10 @@
+{
+  "groups": [
+    "scene-a",
+    "scene-b",
+    "scene-latam",
+    "scene-other"
+  ],
+  "schema_version": 1,
+  "synthetic": true
+}

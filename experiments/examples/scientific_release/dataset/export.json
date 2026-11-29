@@ -1,0 +1,45 @@
+{
+  "annotation_count": 6,
+  "classes": {
+    "0": "object"
+  },
+  "image_count": 6,
+  "outputs": {
+    "data.yaml": {
+      "sha256": "410af97f702eda68ceb7d4e68a1f95b71168a6114cef88f43e01f0de39c22b04",
+      "size_bytes": 69
+    },
+    "image_map.json": {
+      "sha256": "5f5b84a32408353c31498056edcabf970e26ba78d25074632a8d803355df2e52",
+      "size_bytes": 1993
+    },
+    "images": {
+      "file_count": 6,
+      "sha256": "4f150252967932821b8e4b37d7f46cfc6cfb2b884d2b290448a3a275955ddc82"
+    },
+    "labels": {
+      "file_count": 6,
+      "sha256": "4daaff20d154eb016af392e24b5ff19e3580e9214a0dd3687de3c6fe526f7a42"
+    },
+    "test.txt": {
+      "sha256": "8afc33f84c4d98c981410d125ffb30739fbc6c294dc3ec73b5f6eb6c6bb8ec89",
+      "size_bytes": 40
+    },
+    "train.txt": {
+      "sha256": "a3c4fcfd596756d8507e5edb6ac2a763a9aec16af34e699fc370a4397a3389fc",
+      "size_bytes": 60
+    },
+    "val.txt": {
+      "sha256": "ce939e389b780e9c6da3979be3c91cf565d628560c25d2c761a8366da2f32931",
+      "size_bytes": 20
+    }
+  },
+  "producer": "yolo-export-v1",
+  "provisional": true,
+  "schema_version": 1,
+  "split_counts": {
+    "test": 2,
+    "train": 3,
+    "val": 1
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "partitions": [
+    "Development",
+    "Test-LATAM",
+    "Test-non-LATAM"
+  ],
+  "schema_version": 1,
+  "synthetic": true
+}
