@@ -16,7 +16,7 @@ latam-preprocess = "preprocessing.cli:main"
 dev = ["ruff>=0.9"]
 
 [tool.setuptools.packages.find]
-include = ["preprocessing*"]
+include = ["preprocessing*", "experiments*"]
 
 [tool.setuptools.package-data]
 "preprocessing.viewers.duplicate_label_viewer" = ["*.css", "*.js"]
