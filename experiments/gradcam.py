@@ -39,6 +39,8 @@ class GradCAMStrategy:
                 None,
                 "False-negative Grad-CAM requires a ground-truth-conditioned target.",
             )
+        if config.architecture != "yolov8s":
+            raise ValueError("Grad-CAM currently supports YOLOv8s checkpoints only")
         if case.prediction_id is None or case.source_class_id is None:
             raise ValueError("Grad-CAM detection cases require prediction and source class IDs")
         if config.preprocessing != PREPROCESSING:
@@ -56,7 +58,7 @@ class GradCAMStrategy:
             self.checkpoint = checkpoint
             if digest(checkpoint) != config.checkpoint_sha256:
                 raise ValueError("Checkpoint digest changed during loading")
-            _validate_model(self.model, config.checkpoint_classes)
+            _validate_model(self.model, config.checkpoint_classes, config.architecture)
         elif self.checkpoint != checkpoint:
             raise ValueError("One Grad-CAM strategy cannot explain multiple checkpoints")
 
