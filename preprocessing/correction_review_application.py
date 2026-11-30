@@ -2,7 +2,16 @@ import hashlib
 import json
 from pathlib import Path
 
-from .contracts import ReviewDecision
+from .contracts import (
+    Annotation,
+    AnnotationChange,
+    CorrectionProposal,
+    ImageRecord,
+    ReviewDecision,
+    ReviewItem,
+)
+from .corrections import apply_review_decisions
+
 from .viewers.correction_review_viewer.correction_review_viewer import (
     _ASSETS,
     _json_bytes,
@@ -105,3 +114,28 @@ def load_correction_review_decisions(
         decisions.append(ReviewDecision(**item))
 
     return decisions
+
+def apply_correction_review(
+    bundle_path: Path,
+    decisions_path: Path,
+    annotations: list[Annotation],
+    images: list[ImageRecord],
+    proposals: list[CorrectionProposal],
+    reviews: list[ReviewItem],
+    *,
+    expected_base_annotations_ref: str,
+) -> tuple[list[Annotation], list[AnnotationChange], list[ReviewDecision]]:
+    decisions = load_correction_review_decisions(
+        bundle_path,
+        decisions_path,
+        expected_base_annotations_ref=expected_base_annotations_ref,
+    )
+    effective, changes = apply_review_decisions(
+        annotations,
+        images,
+        proposals,
+        reviews,
+        decisions,
+        base_annotations_ref=expected_base_annotations_ref,
+    )
+    return effective, changes, decisions

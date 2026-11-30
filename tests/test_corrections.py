@@ -1,3 +1,4 @@
+import json
 import hashlib
 import tempfile
 import unittest
@@ -16,7 +17,8 @@ from preprocessing.contracts import (
 from preprocessing.corrections import apply_review_decisions, accepted_change_from_proposal, apply_changes, propose_changes
 from preprocessing.storage import read_records, write_records
 from preprocessing.utils import stable_id
-
+from preprocessing.correction_review_application import apply_correction_review
+from preprocessing.viewers.correction_review_viewer import export_correction_review
 
 class ProposeChangesTests(unittest.TestCase):
     def setUp(self):
@@ -398,6 +400,58 @@ class ProposeChangesTests(unittest.TestCase):
 
         self.assertEqual(changes, [])
         self.assertEqual(effective, [self.vehicle, self.person])
+        
+    def test_viewer_decision_is_applied_to_the_matching_base(self):
+        proposals, reviews, evidence = self.propose([self.vehicle, self.person])
+        bundle_temp = tempfile.TemporaryDirectory()
+        self.addCleanup(bundle_temp.cleanup)
+        bundle_dir = Path(bundle_temp.name) / "review"
+        export_correction_review(
+            self.root,
+            [self.image],
+            [self.vehicle, self.person],
+            proposals,
+            reviews,
+            evidence,
+            bundle_dir,
+            base_annotations_ref="annotations-v1",
+        )
+        bundle = json.loads((bundle_dir / "bundle.json").read_text(encoding="utf-8"))
+        decisions_path = self.root / "decisions.json"
+        decisions_path.write_text(
+            json.dumps({
+                "schema": "correction-review-decisions",
+                "schema_version": 1,
+                "base_revision": bundle["base_revision"],
+                "viewer_snapshot_id": bundle["snapshot_id"],
+                "session_id": bundle["session_id"],
+                "decisions": [{
+                    "decision_id": "decision-1",
+                    "review_id": reviews[0].review_id,
+                    "base_artifact_ref": "annotations-v1",
+                    "outcome": "accept",
+                    "actor": "reviewer",
+                    "payload_ref": None,
+                    "reason": "Confirmed.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        effective, changes, decisions = apply_correction_review(
+            bundle_dir / "bundle.json",
+            decisions_path,
+            [self.vehicle, self.person],
+            [self.image],
+            proposals,
+            reviews,
+            expected_base_annotations_ref="annotations-v1",
+        )
+
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(len(effective), 1)
+        self.assertEqual(effective[0].bbox_xyxy, proposals[0].bbox_xyxy)
 
 if __name__ == "__main__":
     unittest.main()
