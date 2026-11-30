@@ -1,0 +1,44 @@
+version: 1
+revision: motorcycle-bicycle-correction-v1
+
+classes:
+  person: person
+  motorcycle: motorcycle
+  bicycle: bicycle
+
+convention:
+  joint_box_includes_visible_occupants: true
+  remove_duplicate_occupant_person_on_accept: true
+  use_visible_extent_only: true
+
+eligibility:
+  require_readable_image: true
+  require_mapped_annotations: true
+  coordinate_space: original_pixel_xyxy
+
+metric_definitions:
+  intersection_over_person_area: intersection_area / person_box_area
+  normalized_center_distance: center_distance / vehicle_box_diagonal
+  person_vehicle_height_ratio: person_box_height / vehicle_box_height
+  relative_vertical_position: (person_center_y - vehicle_center_y) / vehicle_box_height
+
+candidate_rules:
+  motorcycle:
+    min_intersection_over_person_area: null
+    max_normalized_center_distance: null
+    min_person_vehicle_height_ratio: null
+    max_person_vehicle_height_ratio: null
+    min_relative_vertical_position: null
+    max_relative_vertical_position: null
+
+  bicycle:
+    min_intersection_over_person_area: null
+    max_normalized_center_distance: null
+    min_person_vehicle_height_ratio: null
+    max_person_vehicle_height_ratio: null
+    min_relative_vertical_position: null
+    max_relative_vertical_position: null
+
+review:
+  automatic_application: false
+  require_decision_for_every_case: true

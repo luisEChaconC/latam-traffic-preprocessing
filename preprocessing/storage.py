@@ -14,6 +14,8 @@ import pyarrow.parquet as pq
 from .contracts import (
     Annotation,
     AnnotationObservation,
+    CorrectionEvidence,
+    CorrectionProposal,
     DuplicateCandidate,
     DuplicateDecision,
     ExperimentalPartitionAssignment,
@@ -24,11 +26,13 @@ from .contracts import (
     ImageRecord,
     Issue,
     MappingAction,
+    ReviewDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
     SourceFile,
     SplitAssignment,
+    
 )
 
 Record = TypeVar(
@@ -37,6 +41,8 @@ Record = TypeVar(
     ImageRecord,
     Annotation,
     AnnotationObservation,
+    CorrectionEvidence,
+    CorrectionProposal,
     Issue,
     FormattingChange,
     DuplicateCandidate,
@@ -44,6 +50,7 @@ Record = TypeVar(
     ImageDecision,
     ImageAssessment,
     ImageAssessmentDecision,
+    ReviewDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
@@ -64,6 +71,16 @@ _SPECS = {
     ),
     AnnotationObservation: (
         "image_id:s? source_ref:s declared_format:s? parse_state:s label_state:s record_count:i?"
+    ),
+    CorrectionEvidence: (
+        "evidence_id:s image_id:s proposal_id:s? vehicle_annotation_id:s? "
+        "person_annotation_id:s? intersection_over_person_area:f? "
+        "normalized_center_distance:f? person_vehicle_height_ratio:f? "
+        "relative_vertical_position:f? state:s"
+    ),
+    CorrectionProposal: (
+        "proposal_id:s review_id:s image_id:s state:s parent_annotation_ids:strings "
+        "target_class:s? bbox_xyxy:box? rule_id:s? evidence_ref:s policy_ref:s reason:s"
     ),
     Issue: (
         "issue_id:s stage:s code:s severity:s source_ref:s message:s image_id:s? "
@@ -90,12 +107,17 @@ _SPECS = {
     ),
     SceneEmbeddingRow: "image_id:s row_index:i image_sha256:s",
     SceneAssignment: "image_id:s scene_id:s? method:s evidence_ref:s review_state:scene_state",
+    ReviewDecision: (
+        "decision_id:s review_id:s base_artifact_ref:s outcome:s actor:s "
+        "payload_ref:s? reason:s"
+    ),
     ReviewItem: (
         "review_id:s kind:s image_ids:strings annotation_ids:strings subject_ref:s "
         "base_artifact_ref:s reason:s"
     ),
 }
 _TYPES = {
+    "f": pa.float64(),
     "s": pa.string(),
     "i": pa.int64(),
     "b": pa.bool_(),
@@ -134,9 +156,10 @@ def _validate(value, kind, context, *, reading=False):
 
     kind = kind.rstrip("?")
     valid = False
-
     if kind == "s":
         valid = type(value) is str
+    elif kind == "f":
+        valid = type(value) is float and math.isfinite(value)
     elif kind == "scene_state":
         valid = type(value) is str and value in ("proposed", "reviewed", "unresolved")
     elif kind == "split":
