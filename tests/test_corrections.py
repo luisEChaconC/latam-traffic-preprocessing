@@ -13,7 +13,7 @@ from preprocessing.contracts import (
     MappingAction,
     ReviewDecision,
 )
-from preprocessing.corrections import apply_changes, propose_changes
+from preprocessing.corrections import accepted_change_from_proposal, apply_changes, propose_changes
 from preprocessing.storage import read_records, write_records
 from preprocessing.utils import stable_id
 
@@ -294,7 +294,59 @@ class ProposeChangesTests(unittest.TestCase):
                 base_annotations_ref="annotations-v1",
                 images=[self.image],
             )
+    def test_accepted_proposal_builds_change_linked_to_decision(self):
+        proposals, reviews, _ = self.propose([self.vehicle, self.person])
+        proposal = proposals[0]
+        review = reviews[0]
+        decision = ReviewDecision(
+            "decision-1",
+            review.review_id,
+            review.base_artifact_ref,
+            "accept",
+            "reviewer",
+            None,
+            "Confirmed the joint box.",
+        )
 
+        change = accepted_change_from_proposal(
+            proposal, review, decision, [self.vehicle, self.person]
+        )
+
+        self.assertIsNotNone(change)
+        self.assertEqual(change.decision_ref, decision.decision_id)
+        self.assertEqual(
+            change.parent_annotation_ids,
+            proposal.parent_annotation_ids,
+        )
+
+        effective = apply_changes(
+            [self.vehicle, self.person],
+            [change],
+            [decision],
+            base_annotations_ref="annotations-v1",
+            images=[self.image],
+        )
+        self.assertEqual(len(effective), 1)
+        self.assertEqual(effective[0].bbox_xyxy, proposal.bbox_xyxy)
+
+    def test_rejected_proposal_does_not_create_change(self):
+        proposals, reviews, _ = self.propose([self.vehicle, self.person])
+        review = reviews[0]
+        decision = ReviewDecision(
+            "decision-1",
+            review.review_id,
+            review.base_artifact_ref,
+            "reject",
+            "reviewer",
+            None,
+            "The person is a pedestrian.",
+        )
+
+        change = accepted_change_from_proposal(
+            proposals[0], review, decision, [self.vehicle, self.person]
+        )
+
+        self.assertIsNone(change)
 
 if __name__ == "__main__":
     unittest.main()

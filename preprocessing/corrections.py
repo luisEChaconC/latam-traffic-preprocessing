@@ -479,6 +479,104 @@ def propose_changes(
 
     return proposals, review_items, evidence
 
+def accepted_change_from_proposal(
+    proposal: CorrectionProposal,
+    review: ReviewItem,
+    decision: ReviewDecision,
+    annotations: list[Annotation],
+) -> AnnotationChange | None:
+    if decision.outcome not in ("accept", "reject", "edit", "defer"):
+        raise ValueError(f"Unsupported review outcome: {decision.outcome!r}")
+
+    if (
+        decision.review_id != proposal.review_id
+        or review.review_id != proposal.review_id
+        or review.subject_ref != proposal.proposal_id
+        or review.kind != "motorcycle_bicycle_correction"
+        or review.image_ids != (proposal.image_id,)
+        or set(review.annotation_ids) != set(proposal.parent_annotation_ids)
+        or decision.base_artifact_ref != review.base_artifact_ref
+    ):
+        raise ValueError("Proposal, review and decision do not refer to the same case")
+
+    if (
+        not isinstance(decision.decision_id, str)
+        or not decision.decision_id.strip()
+        or not isinstance(decision.actor, str)
+        or not decision.actor.strip()
+    ):
+        raise ValueError("An accepted correction requires a decision ID and reviewer")
+
+    if decision.outcome != "accept":
+        return None
+
+    if proposal.state != "proposed":
+        raise ValueError("Only a proposed correction can be accepted")
+
+    annotations_by_id = {}
+    for annotation in annotations:
+        if annotation.annotation_id in annotations_by_id:
+            raise ValueError(f"Duplicate annotation ID: {annotation.annotation_id}")
+        annotations_by_id[annotation.annotation_id] = annotation
+
+    try:
+        parents = [
+            annotations_by_id[annotation_id]
+            for annotation_id in proposal.parent_annotation_ids
+        ]
+    except KeyError as exc:
+        raise ValueError(f"Proposal references missing annotation {exc.args[0]}") from exc
+
+    if any(parent.image_id != proposal.image_id for parent in parents):
+        raise ValueError("Proposal contains a parent from another image")
+
+    vehicles = [
+        parent
+        for parent in parents
+        if parent.target_class in ("motorcycle", "bicycle")
+    ]
+    if (
+        len(vehicles) != 1
+        or not any(parent.target_class == "person" for parent in parents)
+        or any(parent.target_class not in ("motorcycle", "bicycle", "person") for parent in parents)
+    ):
+        raise ValueError("An accepted proposal must merge one vehicle and its occupant(s)")
+
+    vehicle = vehicles[0]
+    if (
+        proposal.target_class != vehicle.target_class
+        or proposal.bbox_xyxy is None
+        or proposal.rule_id is None
+    ):
+        raise ValueError("Proposal replacement does not match its vehicle")
+
+    change_id = stable_id(
+        "motorcycle-bicycle-change-v1",
+        proposal.proposal_id,
+        decision.decision_id,
+    )
+    replacement = Annotation(
+        annotation_id=stable_id(
+            "motorcycle-bicycle-proposal-replacement-v1", proposal.proposal_id
+        ),
+        image_id=proposal.image_id,
+        source_ref=f"derived:correction:{change_id}:0",
+        raw_class_id=None,
+        raw_class_name=None,
+        bbox_xyxy=proposal.bbox_xyxy,
+        target_class=proposal.target_class,
+        mapping_action=MappingAction.MAP,
+    )
+
+    return AnnotationChange(
+        change_id=change_id,
+        image_id=proposal.image_id,
+        base_annotations_ref=review.base_artifact_ref,
+        parent_annotation_ids=proposal.parent_annotation_ids,
+        replacement_annotations=(replacement,),
+        rule_id=proposal.rule_id,
+        decision_ref=decision.decision_id,
+    )
 
 def apply_changes(
     annotations: list[Annotation],
