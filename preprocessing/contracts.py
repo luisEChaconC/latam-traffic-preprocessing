@@ -288,6 +288,64 @@ class CorrectionProposal:
             raise ValueError("Only proposed corrections may include a replacement box")
 
 @dataclass(frozen=True)
+class CorrectionEvidence:
+    evidence_id: str
+    image_id: str
+    proposal_id: str | None
+    vehicle_annotation_id: str | None
+    person_annotation_id: str | None
+    intersection_over_person_area: float | None
+    normalized_center_distance: float | None
+    person_vehicle_height_ratio: float | None
+    relative_vertical_position: float | None
+    state: Literal[
+        "candidate",
+        "not_candidate",
+        "ambiguous",
+        "unchanged",
+        "unresolved",
+    ]
+
+    def __post_init__(self) -> None:
+        for name in ("evidence_id", "image_id"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if self.proposal_id is not None and not self.proposal_id.strip():
+            raise ValueError("proposal_id must be nonempty when provided")
+
+        metrics = (
+            self.intersection_over_person_area,
+            self.normalized_center_distance,
+            self.person_vehicle_height_ratio,
+            self.relative_vertical_position,
+        )
+
+        if self.state in ("candidate", "not_candidate", "ambiguous"):
+            if (
+                self.vehicle_annotation_id is None
+                or self.person_annotation_id is None
+                or any(type(value) not in (int, float) or not math.isfinite(value)
+                       for value in metrics)
+            ):
+                raise ValueError("Pair evidence requires both annotations and finite metrics")
+
+        if self.state in ("candidate", "ambiguous") and self.proposal_id is None:
+            raise ValueError("Candidate evidence must link to a proposal")
+
+        if self.state == "unchanged":
+            if (self.vehicle_annotation_id is None) == (self.person_annotation_id is None):
+                raise ValueError("Unchanged evidence must identify one unmatched annotation")
+            if any(value is not None for value in metrics):
+                raise ValueError("Unchanged evidence must not contain pair metrics")
+
+        if self.state == "unresolved" and (
+            self.vehicle_annotation_id is None and self.person_annotation_id is None
+        ):
+            raise ValueError("Unresolved evidence must identify at least one annotation")
+
+@dataclass(frozen=True)
 class ImageDecision:
     # Whether to keep an image, leave it out or put it on hold, and why.
     image_id: str
