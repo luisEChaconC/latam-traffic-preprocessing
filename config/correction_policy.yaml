@@ -1,0 +1,28 @@
+version: 1
+revision: motorcycle-bicycle-correction-v1
+
+classes:
+  person: person
+  motorcycle: motorcycle
+  bicycle: bicycle
+
+candidate_rules:
+  motorcycle:
+    min_intersection_over_person_area: null
+    max_normalized_center_distance: null
+    min_person_vehicle_height_ratio: null
+    max_person_vehicle_height_ratio: null
+    min_relative_vertical_position: null
+    max_relative_vertical_position: null
+
+  bicycle:
+    min_intersection_over_person_area: null
+    max_normalized_center_distance: null
+    min_person_vehicle_height_ratio: null
+    max_person_vehicle_height_ratio: null
+    min_relative_vertical_position: null
+    max_relative_vertical_position: null
+
+review:
+  automatic_application: false
+  require_decision_for_every_case: true
