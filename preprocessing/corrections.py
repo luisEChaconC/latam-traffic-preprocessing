@@ -578,6 +578,75 @@ def accepted_change_from_proposal(
         decision_ref=decision.decision_id,
     )
 
+def apply_review_decisions(
+    annotations: list[Annotation],
+    images: list[ImageRecord],
+    proposals: list[CorrectionProposal],
+    reviews: list[ReviewItem],
+    decisions: list[ReviewDecision],
+    *,
+    base_annotations_ref: str,
+) -> tuple[list[Annotation], list[AnnotationChange]]:
+    proposals_by_review = {row.review_id: row for row in proposals}
+    reviews_by_id = {row.review_id: row for row in reviews}
+
+    if len(proposals_by_review) != len(proposals):
+        raise ValueError("Proposals contain duplicate review IDs")
+    if len(reviews_by_id) != len(reviews):
+        raise ValueError("Review items contain duplicate IDs")
+    if proposals_by_review.keys() != reviews_by_id.keys():
+        raise ValueError("Every proposal must have exactly one review item")
+
+    for review_id, proposal in proposals_by_review.items():
+        review = reviews_by_id[review_id]
+        if (
+            review.subject_ref != proposal.proposal_id
+            or review.image_ids != (proposal.image_id,)
+            or set(review.annotation_ids) != set(proposal.parent_annotation_ids)
+            or review.base_artifact_ref != base_annotations_ref
+        ):
+            raise ValueError(f"Review does not match proposal {proposal.proposal_id}")
+
+    decision_ids = set()
+    decided_reviews = set()
+    accepted_decisions = []
+    accepted_changes = []
+
+    for decision in decisions:
+        if (
+            not decision.decision_id.strip()
+            or not decision.review_id.strip()
+            or decision.decision_id in decision_ids
+            or decision.review_id in decided_reviews
+        ):
+            raise ValueError("Decisions contain empty or duplicate IDs")
+        if decision.review_id not in proposals_by_review:
+            raise ValueError(f"Decision references unknown review {decision.review_id}")
+        if decision.base_artifact_ref != base_annotations_ref:
+            raise ValueError(f"Decision {decision.decision_id} refers to a stale base")
+
+        proposal = proposals_by_review[decision.review_id]
+        review = reviews_by_id[decision.review_id]
+        change = accepted_change_from_proposal(
+            proposal, review, decision, annotations
+        )
+
+        decision_ids.add(decision.decision_id)
+        decided_reviews.add(decision.review_id)
+
+        if change is not None:
+            accepted_changes.append(change)
+            accepted_decisions.append(decision)
+
+    effective_annotations = apply_changes(
+        annotations,
+        accepted_changes,
+        accepted_decisions,
+        base_annotations_ref=base_annotations_ref,
+        images=images,
+    )
+    return effective_annotations, accepted_changes
+
 def apply_changes(
     annotations: list[Annotation],
     changes: list[AnnotationChange],

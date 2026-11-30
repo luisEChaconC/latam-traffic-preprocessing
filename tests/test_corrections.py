@@ -13,7 +13,7 @@ from preprocessing.contracts import (
     MappingAction,
     ReviewDecision,
 )
-from preprocessing.corrections import accepted_change_from_proposal, apply_changes, propose_changes
+from preprocessing.corrections import apply_review_decisions, accepted_change_from_proposal, apply_changes, propose_changes
 from preprocessing.storage import read_records, write_records
 from preprocessing.utils import stable_id
 
@@ -347,6 +347,57 @@ class ProposeChangesTests(unittest.TestCase):
         )
 
         self.assertIsNone(change)
+
+    def test_apply_review_decisions_applies_only_accepted_proposals(self):
+        proposals, reviews, _ = self.propose([self.vehicle, self.person])
+        review = reviews[0]
+        decision = ReviewDecision(
+            "decision-1",
+            review.review_id,
+            "annotations-v1",
+            "accept",
+            "reviewer",
+            None,
+            "Confirmed the joint box.",
+        )
+
+        effective, changes = apply_review_decisions(
+            [self.vehicle, self.person],
+            [self.image],
+            proposals,
+            reviews,
+            [decision],
+            base_annotations_ref="annotations-v1",
+        )
+
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(len(effective), 1)
+        self.assertEqual(effective[0].bbox_xyxy, proposals[0].bbox_xyxy)
+
+    def test_rejected_proposal_keeps_original_annotations(self):
+        proposals, reviews, _ = self.propose([self.vehicle, self.person])
+        review = reviews[0]
+        decision = ReviewDecision(
+            "decision-1",
+            review.review_id,
+            "annotations-v1",
+            "reject",
+            "reviewer",
+            None,
+            "The person is a pedestrian.",
+        )
+
+        effective, changes = apply_review_decisions(
+            [self.vehicle, self.person],
+            [self.image],
+            proposals,
+            reviews,
+            [decision],
+            base_annotations_ref="annotations-v1",
+        )
+
+        self.assertEqual(changes, [])
+        self.assertEqual(effective, [self.vehicle, self.person])
 
 if __name__ == "__main__":
     unittest.main()
