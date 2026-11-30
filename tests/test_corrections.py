@@ -240,6 +240,92 @@ class ProposeChangesTests(unittest.TestCase):
             original,
         )
 
+    def test_accepted_already_compliant_change_removes_only_person(self):
+        decision_id = "remove-person-decision"
+        review_id = stable_id(
+            "motorcycle-bicycle-review-v1",
+            "annotations-v1",
+            "image-1",
+            self.person.annotation_id,
+        )
+        decision = ReviewDecision(
+            decision_id,
+            review_id,
+            "annotations-v1",
+            "accept",
+            "reviewer",
+            None,
+            "Person is already included in the vehicle box.",
+        )
+        change = AnnotationChange(
+            "remove-person-change",
+            "image-1",
+            "annotations-v1",
+            (self.person.annotation_id,),
+            (),
+            "already_compliant_remove_person_v1",
+            decision_id,
+        )
+
+        effective = apply_changes(
+            [self.vehicle, self.person],
+            [change],
+            [decision],
+            base_annotations_ref="annotations-v1",
+            images=[self.image],
+        )
+
+        self.assertEqual(effective, [self.vehicle])
+
+    def test_unaccepted_removal_keeps_original_annotations(self):
+        decision_id = "remove-person-decision"
+        review_id = stable_id(
+            "motorcycle-bicycle-review-v1",
+            "annotations-v1",
+            "image-1",
+            self.person.annotation_id,
+        )
+        rejected = ReviewDecision(
+            decision_id,
+            review_id,
+            "annotations-v1",
+            "reject",
+            "reviewer",
+            None,
+            "Keep both annotations.",
+        )
+        change = AnnotationChange(
+            "remove-person-change",
+            "image-1",
+            "annotations-v1",
+            (self.person.annotation_id,),
+            (),
+            "already_compliant_remove_person_v1",
+            decision_id,
+        )
+        original = [self.vehicle, self.person]
+
+        self.assertEqual(
+            apply_changes(
+                original,
+                [change],
+                [rejected],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            ),
+            original,
+        )
+        self.assertEqual(
+            apply_changes(
+                original,
+                [change],
+                [],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            ),
+            original,
+        )
+
     def test_stale_base_and_missing_parent_are_rejected(self):
         stale_change, stale_decision = self.make_change(
             "stale-change",
