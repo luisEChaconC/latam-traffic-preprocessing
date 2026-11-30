@@ -7,12 +7,15 @@ from PIL import Image
 
 from preprocessing.contracts import (
     Annotation,
+    AnnotationChange,
     CorrectionEvidence,
     ImageRecord,
     MappingAction,
+    ReviewDecision,
 )
-from preprocessing.corrections import propose_changes
+from preprocessing.corrections import apply_changes, propose_changes
 from preprocessing.storage import read_records, write_records
+from preprocessing.utils import stable_id
 
 
 class ProposeChangesTests(unittest.TestCase):
@@ -134,6 +137,163 @@ class ProposeChangesTests(unittest.TestCase):
         write_records(path, evidence, CorrectionEvidence)
 
         self.assertEqual(list(read_records(path, CorrectionEvidence)), evidence)
+
+    def make_change(self, change_id, parent_ids, *, base_ref="annotations-v1"):
+        decision_id = f"{change_id}-decision"
+        review_id = stable_id(
+            "motorcycle-bicycle-review-v1",
+            base_ref,
+            "image-1",
+            *sorted(parent_ids),
+        )
+        decision = ReviewDecision(
+            decision_id,
+            review_id,
+            base_ref,
+            "accept",
+            "reviewer",
+            None,
+            "Confirmed the joint box.",
+        )
+        replacement = Annotation(
+            f"{change_id}-replacement",
+            "image-1",
+            "manual-edit",
+            "1",
+            "motorcycle",
+            (20.0, 10.0, 80.0, 90.0),
+            "motorcycle",
+            MappingAction.MAP,
+        )
+        change = AnnotationChange(
+            change_id,
+            "image-1",
+            base_ref,
+            tuple(parent_ids),
+            (replacement,),
+            "motorcycle_joint_box_v1",
+            decision_id,
+        )
+        return change, decision
+
+    def test_accept_applies_joint_box_with_derived_provenance(self):
+        change, decision = self.make_change(
+            "change-1",
+            (self.vehicle.annotation_id, self.person.annotation_id),
+        )
+
+        effective = apply_changes(
+            [self.vehicle, self.person],
+            [change],
+            [decision],
+            base_annotations_ref="annotations-v1",
+            images=[self.image],
+        )
+
+        self.assertEqual(len(effective), 1)
+        replacement = effective[0]
+        self.assertEqual(
+            replacement.annotation_id,
+            stable_id("motorcycle-bicycle-replacement-v1", "change-1", 0),
+        )
+        self.assertEqual(replacement.source_ref, "derived:correction:change-1:0")
+        self.assertIsNone(replacement.raw_class_id)
+        self.assertIsNone(replacement.raw_class_name)
+        self.assertEqual(replacement.target_class, "motorcycle")
+
+    def test_reject_or_missing_decision_keeps_original_annotations(self):
+        change, decision = self.make_change(
+            "change-1",
+            (self.vehicle.annotation_id, self.person.annotation_id),
+        )
+        rejected = ReviewDecision(
+            decision.decision_id,
+            decision.review_id,
+            decision.base_artifact_ref,
+            "reject",
+            decision.actor,
+            None,
+            "Not the same rider.",
+        )
+        original = [self.vehicle, self.person]
+
+        self.assertEqual(
+            apply_changes(
+                original,
+                [change],
+                [rejected],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            ),
+            original,
+        )
+        self.assertEqual(
+            apply_changes(
+                original,
+                [change],
+                [],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            ),
+            original,
+        )
+
+    def test_stale_base_and_missing_parent_are_rejected(self):
+        stale_change, stale_decision = self.make_change(
+            "stale-change",
+            (self.vehicle.annotation_id, self.person.annotation_id),
+            base_ref="annotations-v0",
+        )
+        with self.assertRaisesRegex(ValueError, "stale base"):
+            apply_changes(
+                [self.vehicle, self.person],
+                [stale_change],
+                [stale_decision],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            )
+
+        missing_parent_change, missing_parent_decision = self.make_change(
+            "missing-parent-change",
+            ("missing-vehicle", self.person.annotation_id),
+        )
+        with self.assertRaisesRegex(ValueError, "missing parent"):
+            apply_changes(
+                [self.vehicle, self.person],
+                [missing_parent_change],
+                [missing_parent_decision],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            )
+
+    def test_two_accepted_changes_cannot_consume_the_same_parent(self):
+        second_person = Annotation(
+            "person-2",
+            "image-1",
+            "labels/scene.txt#line=3",
+            "2",
+            "person",
+            (40.0, 12.0, 60.0, 52.0),
+            "person",
+            MappingAction.MAP,
+        )
+        first_change, first_decision = self.make_change(
+            "change-1",
+            (self.vehicle.annotation_id, self.person.annotation_id),
+        )
+        second_change, second_decision = self.make_change(
+            "change-2",
+            (self.vehicle.annotation_id, second_person.annotation_id),
+        )
+
+        with self.assertRaisesRegex(ValueError, "consumed by multiple"):
+            apply_changes(
+                [self.vehicle, self.person, second_person],
+                [first_change, second_change],
+                [first_decision, second_decision],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            )
 
 
 if __name__ == "__main__":

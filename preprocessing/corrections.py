@@ -2,6 +2,7 @@ import hashlib
 import math
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -485,9 +486,159 @@ def apply_changes(
     decisions: list[ReviewDecision],
     *,
     base_annotations_ref: str,
+    images: list[ImageRecord] | None = None,
 ) -> list[Annotation]:
-    # Apply approved label changes to the right data version and record what changed.
-    raise NotImplementedError
+    """Apply only accepted changes to the exact annotation base reviewed."""
+    if type(base_annotations_ref) is not str or not base_annotations_ref.strip():
+        raise ValueError("A pinned base annotation reference is required")
+
+    annotations_by_id = {}
+    for annotation in annotations:
+        if not annotation.annotation_id.strip() or annotation.annotation_id in annotations_by_id:
+            raise ValueError("Base annotations contain an empty or duplicate annotation ID")
+        annotations_by_id[annotation.annotation_id] = annotation
+
+    images_by_id = {}
+    if images is not None:
+        images_by_id = {image.image_id: image for image in images}
+        if len(images_by_id) != len(images):
+            raise ValueError("Image manifest contains duplicate image IDs")
+
+    decisions_by_review = {}
+    decision_ids = set()
+    for decision in decisions:
+        if (
+            not decision.decision_id.strip()
+            or not decision.review_id.strip()
+            or decision.decision_id in decision_ids
+        ):
+            raise ValueError("Review decisions contain an empty or duplicate decision ID")
+        if decision.review_id in decisions_by_review:
+            raise ValueError(f"Duplicate decision for review {decision.review_id}")
+        if decision.base_artifact_ref != base_annotations_ref:
+            raise ValueError(f"Decision {decision.decision_id} refers to a stale base")
+        if decision.outcome not in ("accept", "reject", "edit", "defer"):
+            raise ValueError(f"Unsupported outcome for decision {decision.decision_id}")
+        if not decision.actor.strip():
+            raise ValueError(f"Decision {decision.decision_id} requires a reviewer")
+
+        decision_ids.add(decision.decision_id)
+        decisions_by_review[decision.review_id] = decision
+
+    changes_by_review = {}
+    for change in changes:
+        if not change.change_id.strip() or change.change_id in {
+            row.change_id for row in changes if row is not change
+        }:
+            raise ValueError("Changes contain an empty or duplicate change ID")
+        if change.base_annotations_ref != base_annotations_ref:
+            raise ValueError(f"Change {change.change_id} refers to a stale base")
+        if not change.parent_annotation_ids or len(
+            set(change.parent_annotation_ids)
+        ) != len(change.parent_annotation_ids):
+            raise ValueError(f"Change {change.change_id} has invalid parent IDs")
+
+        review_id = stable_id(
+            "motorcycle-bicycle-review-v1",
+            base_annotations_ref,
+            change.image_id,
+            *sorted(change.parent_annotation_ids),
+        )
+        if review_id in changes_by_review:
+            raise ValueError(f"Multiple changes target review {review_id}")
+        changes_by_review[review_id] = change
+
+        for parent_id in change.parent_annotation_ids:
+            parent = annotations_by_id.get(parent_id)
+            if parent is None:
+                raise ValueError(f"Change {change.change_id} references missing parent {parent_id}")
+            if parent.image_id != change.image_id:
+                raise ValueError(f"Change {change.change_id} has a parent from another image")
+
+    unknown_reviews = decisions_by_review.keys() - changes_by_review.keys()
+    if unknown_reviews:
+        raise ValueError(f"Decisions reference unknown changes: {sorted(unknown_reviews)}")
+
+    consumed_parent_ids = set()
+    replacement_rows = []
+    replacement_ids = set()
+
+    for review_id, change in sorted(changes_by_review.items()):
+        decision = decisions_by_review.get(review_id)
+
+        # No decision, rejection, deferral, or a CVAT edit awaiting acceptance leaves
+        # the current annotations untouched.
+        if decision is None or decision.outcome != "accept":
+            continue
+
+        if change.decision_ref != decision.decision_id:
+            raise ValueError(f"Change {change.change_id} does not reference its accepting decision")
+        if consumed_parent_ids.intersection(change.parent_annotation_ids):
+            raise ValueError("An annotation parent is consumed by multiple accepted changes")
+        if len(change.replacement_annotations) != 1:
+            raise ValueError(f"Accepted merge {change.change_id} must have one joint box")
+
+        parents = [annotations_by_id[key] for key in change.parent_annotation_ids]
+        vehicle_parents = [
+            row for row in parents if row.target_class in ("motorcycle", "bicycle")
+        ]
+        if len(vehicle_parents) != 1:
+            raise ValueError(f"Change {change.change_id} must consume exactly one vehicle")
+        if any(row.target_class not in ("motorcycle", "bicycle", "person") for row in parents):
+            raise ValueError(f"Change {change.change_id} consumes an unrelated class")
+
+        replacement = change.replacement_annotations[0]
+        if (
+            replacement.image_id != change.image_id
+            or replacement.target_class != vehicle_parents[0].target_class
+            or replacement.mapping_action != MappingAction.MAP
+        ):
+            raise ValueError(f"Change {change.change_id} has an invalid replacement class or image")
+
+        image = images_by_id.get(change.image_id)
+        if (
+            image is None
+            or image.decode_state != "readable"
+            or not valid_dimensions(image.width, image.height)
+        ):
+            raise ValueError(
+                f"Accepted change {change.change_id} requires readable image dimensions"
+            )
+
+        if not valid_box(replacement.bbox_xyxy, image.width, image.height):
+            raise ValueError(f"Accepted change {change.change_id} has an invalid replacement box")
+
+        for parent in parents:
+            if not valid_box(parent.bbox_xyxy, image.width, image.height):
+                raise ValueError(f"Change {change.change_id} consumes an invalid parent box")
+
+        replacement_id = stable_id(
+            "motorcycle-bicycle-replacement-v1", change.change_id, 0
+        )
+        if replacement_id in annotations_by_id or replacement_id in replacement_ids:
+            raise ValueError(f"Replacement ID collision for change {change.change_id}")
+
+        # The merged box is derived from multiple source rows, so it must not claim
+        # one parent's raw class or source row as its own provenance.
+        derived = replace(
+            replacement,
+            annotation_id=replacement_id,
+            source_ref=f"derived:correction:{change.change_id}:0",
+            raw_class_id=None,
+            raw_class_name=None,
+            mapping_action=MappingAction.MAP,
+        )
+        replacement_rows.append((change.change_id, derived))
+        replacement_ids.add(replacement_id)
+        consumed_parent_ids.update(change.parent_annotation_ids)
+
+    retained = [
+        row for row in annotations if row.annotation_id not in consumed_parent_ids
+    ]
+    retained.extend(
+        row for _, row in sorted(replacement_rows, key=lambda item: item[0])
+    )
+    return retained
 
 class _UniqueKeyLoader(yaml.SafeLoader):
     pass
