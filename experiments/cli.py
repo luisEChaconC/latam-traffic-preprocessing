@@ -5,7 +5,8 @@ from subprocess import CalledProcessError
 from .evaluation import run_baseline, verify_run
 from .explainability import explain_cases
 from .inference import capture_predictions
-from .inputs import load_config, validate_inputs
+from .inputs import digest, load_config, validate_inputs
+from .scientific_evaluation import run_scientific_evaluation
 
 
 def main(argv=None):
@@ -40,6 +41,16 @@ def main(argv=None):
     explain.add_argument("--lime-ridge-alpha", type=float, default=1.0)
     explain.add_argument("--lime-top-features", type=int, default=8)
     explain.add_argument("--lime-association-iou", type=float, default=0.5)
+    evaluate_fold = commands.add_parser(
+        "evaluate-fold", help="Evaluate the pretrained reference on a Development validation fold"
+    )
+    evaluate_fold.add_argument("--config", required=True)
+    evaluate_fold.add_argument("--release", required=True)
+    evaluate_fold.add_argument("--release-sha256", required=True)
+    evaluate_fold.add_argument("--fold-index", type=int, required=True)
+    evaluate_fold.add_argument("--output", required=True)
+    evaluate_fold.add_argument("--device", required=True)
+    evaluate_fold.add_argument("--code-ref", help="Source revision for an installed build")
     args = parser.parse_args(argv)
 
     try:
@@ -67,6 +78,21 @@ def main(argv=None):
                     method=args.method,
                     seed=args.seed,
                     parameters=parameters,
+                )
+            )
+        elif args.command == "evaluate-fold":
+            config = load_config(args.config)
+            print(
+                run_scientific_evaluation(
+                    config,
+                    args.output,
+                    release_path=args.release,
+                    expected_release_sha256=args.release_sha256,
+                    fold_index=args.fold_index,
+                    configuration_path=args.config,
+                    configuration_sha256=digest(args.config),
+                    device=args.device,
+                    code_ref=args.code_ref,
                 )
             )
         else:
