@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 from .contracts import (
     Annotation,
     AnnotationObservation,
+    CorrectionProposal,
     DuplicateCandidate,
     DuplicateDecision,
     ExperimentalPartitionAssignment,
@@ -24,11 +25,13 @@ from .contracts import (
     ImageRecord,
     Issue,
     MappingAction,
+    ReviewDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
     SourceFile,
     SplitAssignment,
+    
 )
 
 Record = TypeVar(
@@ -37,6 +40,7 @@ Record = TypeVar(
     ImageRecord,
     Annotation,
     AnnotationObservation,
+    CorrectionProposal,
     Issue,
     FormattingChange,
     DuplicateCandidate,
@@ -44,6 +48,7 @@ Record = TypeVar(
     ImageDecision,
     ImageAssessment,
     ImageAssessmentDecision,
+    ReviewDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
@@ -64,6 +69,10 @@ _SPECS = {
     ),
     AnnotationObservation: (
         "image_id:s? source_ref:s declared_format:s? parse_state:s label_state:s record_count:i?"
+    ),
+    CorrectionProposal: (
+        "proposal_id:s review_id:s image_id:s state:s parent_annotation_ids:strings "
+        "target_class:s? bbox_xyxy:box? rule_id:s? evidence_ref:s policy_ref:s reason:s"
     ),
     Issue: (
         "issue_id:s stage:s code:s severity:s source_ref:s message:s image_id:s? "
@@ -90,6 +99,10 @@ _SPECS = {
     ),
     SceneEmbeddingRow: "image_id:s row_index:i image_sha256:s",
     SceneAssignment: "image_id:s scene_id:s? method:s evidence_ref:s review_state:scene_state",
+    ReviewDecision: (
+        "decision_id:s review_id:s base_artifact_ref:s outcome:s actor:s "
+        "payload_ref:s? reason:s"
+    ),
     ReviewItem: (
         "review_id:s kind:s image_ids:strings annotation_ids:strings subject_ref:s "
         "base_artifact_ref:s reason:s"

@@ -237,6 +237,55 @@ class AnnotationChange:
     rule_id: str | None
     decision_ref: str
 
+@dataclass(frozen=True)
+class CorrectionProposal:
+    proposal_id: str
+    review_id: str
+    image_id: str
+    state: Literal["proposed", "unchanged", "unresolved"]
+    parent_annotation_ids: tuple[str, ...]
+    target_class: str | None
+    bbox_xyxy: tuple[float, float, float, float] | None
+    rule_id: str | None
+    evidence_ref: str
+    policy_ref: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "proposal_id",
+            "review_id",
+            "image_id",
+            "evidence_ref",
+            "policy_ref",
+            "reason",
+        ):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if self.state not in ("proposed", "unchanged", "unresolved"):
+            raise ValueError("Unsupported correction proposal state")
+
+        if len(set(self.parent_annotation_ids)) != len(self.parent_annotation_ids):
+            raise ValueError("Proposal parent annotation IDs must be unique")
+
+        if self.state == "proposed":
+            if len(self.parent_annotation_ids) < 2:
+                raise ValueError("A joint-box proposal requires at least two parent annotations")
+            if type(self.target_class) is not str or not self.target_class.strip():
+                raise ValueError("A proposed correction requires a target class")
+            if self.rule_id is None or not self.rule_id.strip():
+                raise ValueError("A proposed correction requires a policy rule ID")
+            if (
+                type(self.bbox_xyxy) is not tuple
+                or len(self.bbox_xyxy) != 4
+                or any(type(value) not in (int, float) or not math.isfinite(value)
+                       for value in self.bbox_xyxy)
+            ):
+                raise ValueError("A proposed correction requires four finite box coordinates")
+        elif self.target_class is not None or self.bbox_xyxy is not None:
+            raise ValueError("Only proposed corrections may include a replacement box")
 
 @dataclass(frozen=True)
 class ImageDecision:
