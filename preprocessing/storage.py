@@ -18,6 +18,8 @@ from .contracts import (
     DuplicateDecision,
     ExperimentalPartitionAssignment,
     FormattingChange,
+    ImageAssessment,
+    ImageAssessmentDecision,
     ImageDecision,
     ImageRecord,
     Issue,
@@ -40,6 +42,8 @@ Record = TypeVar(
     DuplicateCandidate,
     DuplicateDecision,
     ImageDecision,
+    ImageAssessment,
+    ImageAssessmentDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
@@ -72,6 +76,14 @@ _SPECS = {
         "label_conflict:b reason:s evidence_ref:s"
     ),
     ImageDecision: "image_id:s action:s reason:s decision_ref:s",
+    ImageAssessment: (
+        "image_id:s base_annotations_ref:s taxonomy_ref:s assessment:s "
+        "evidence_ref:s decision_ref:s?"
+    ),
+    ImageAssessmentDecision: (
+        "decision_id:s image_id:s assessment:s actor:s evidence_ref:s "
+        "base_annotations_ref:s taxonomy_ref:s reason:s"
+    ),
     SplitAssignment: "image_id:s split:split",
     ExperimentalPartitionAssignment: (
         "image_id:s image_sha256:s group_id:s partition:s original_split:s? validation_fold:i?"
