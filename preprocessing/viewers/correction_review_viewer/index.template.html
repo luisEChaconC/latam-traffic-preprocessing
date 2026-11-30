@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>@@TITLE@@</title>
+  <link rel="stylesheet" href="correction_review_viewer.css">
+</head>
+<body>
+  <header>
+    <h1>@@TITLE@@</h1>
+    <p>Revisor: <strong id="actor"></strong> · <span id="progress"></span></p>
+    <button id="download">Descargar decisiones JSON</button>
+    <span id="status" role="status"></span>
+  </header>
+  <main id="cases"></main>
+  <script id="bundle" type="application/json">@@BUNDLE@@</script>
+  <script src="correction_review_viewer.js" defer></script>
+</body>
+</html>
