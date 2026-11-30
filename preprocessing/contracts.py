@@ -312,7 +312,59 @@ class ImageAssessment:
     taxonomy_ref: str
     assessment: Literal["verified_negative", "missing_annotation", "unknown", "complete_positive"]
     evidence_ref: str
-    decision_ref: str
+    decision_ref: str | None
+
+    def __post_init__(self) -> None:
+        for name in ("image_id", "base_annotations_ref", "taxonomy_ref", "evidence_ref"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+        if self.assessment not in (
+            "verified_negative",
+            "missing_annotation",
+            "unknown",
+            "complete_positive",
+        ):
+            raise ValueError("Unsupported image assessment")
+        if self.decision_ref is not None and (
+            type(self.decision_ref) is not str or not self.decision_ref.strip()
+        ):
+            raise ValueError("decision_ref must be a nonempty string or null")
+
+
+@dataclass(frozen=True)
+class ImageAssessmentDecision:
+    # A reviewer decision tied to the exact annotation and taxonomy revisions.
+    decision_id: str
+    image_id: str
+    assessment: Literal["verified_negative", "missing_annotation", "unknown", "complete_positive"]
+    actor: str
+    evidence_ref: str
+    base_annotations_ref: str
+    taxonomy_ref: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "decision_id",
+            "image_id",
+            "actor",
+            "evidence_ref",
+            "base_annotations_ref",
+            "taxonomy_ref",
+            "reason",
+        ):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if self.assessment not in (
+            "verified_negative",
+            "missing_annotation",
+            "unknown",
+            "complete_positive",
+        ):
+            raise ValueError("Unsupported image assessment")
 
 
 @dataclass(frozen=True)
