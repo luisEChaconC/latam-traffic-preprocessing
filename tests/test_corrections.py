@@ -1,0 +1,140 @@
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+from preprocessing.contracts import (
+    Annotation,
+    CorrectionEvidence,
+    ImageRecord,
+    MappingAction,
+)
+from preprocessing.corrections import propose_changes
+from preprocessing.storage import read_records, write_records
+
+
+class ProposeChangesTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+        image_path = self.root / "scene.png"
+        Image.new("RGB", (100, 100)).save(image_path)
+        self.image = ImageRecord(
+            "image-1",
+            "dataset",
+            "scene.png",
+            None,
+            ("labels/scene.txt",),
+            "associated",
+            100,
+            100,
+            "readable",
+            hashlib.sha256(image_path.read_bytes()).hexdigest(),
+        )
+
+        policy_path = self.root / "policy.yaml"
+        policy_path.write_text("test policy", encoding="utf-8")
+        self.policy = {
+            "classes": {
+                "person": "person",
+                "motorcycle": "motorcycle",
+                "bicycle": "bicycle",
+            },
+            "candidate_rules": {
+                kind: {
+                    "min_intersection_over_person_area": 0.1,
+                    "max_normalized_center_distance": 1.0,
+                    "min_person_vehicle_height_ratio": 0.1,
+                    "max_person_vehicle_height_ratio": 2.0,
+                    "min_relative_vertical_position": -2.0,
+                    "max_relative_vertical_position": 2.0,
+                }
+                for kind in ("motorcycle", "bicycle")
+            },
+            "_source_ref": {
+                "path": str(policy_path),
+                "sha256": hashlib.sha256(policy_path.read_bytes()).hexdigest(),
+            },
+        }
+        self.vehicle = Annotation(
+            "motorcycle-1",
+            "image-1",
+            "labels/scene.txt#line=1",
+            "1",
+            "motorcycle",
+            (20.0, 30.0, 80.0, 90.0),
+            "motorcycle",
+            MappingAction.MAP,
+        )
+        self.person = Annotation(
+            "person-1",
+            "image-1",
+            "labels/scene.txt#line=2",
+            "2",
+            "person",
+            (35.0, 10.0, 55.0, 50.0),
+            "person",
+            MappingAction.MAP,
+        )
+
+    def propose(self, annotations):
+        return propose_changes(
+            self.root,
+            [self.image],
+            annotations,
+            self.policy,
+            base_annotations_ref="annotations-v1",
+        )
+
+    def test_single_candidate_produces_reviewable_proposal(self):
+        proposals, reviews, evidence = self.propose([self.vehicle, self.person])
+
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0].state, "proposed")
+        self.assertEqual(
+            proposals[0].bbox_xyxy,
+            (20.0, 10.0, 80.0, 90.0),
+        )
+        self.assertEqual(reviews[0].subject_ref, proposals[0].proposal_id)
+        self.assertEqual(evidence[0].state, "candidate")
+        self.assertEqual(evidence[0].proposal_id, proposals[0].proposal_id)
+
+    def test_many_to_one_candidate_is_unresolved(self):
+        second_vehicle = Annotation(
+            "motorcycle-2",
+            "image-1",
+            "labels/scene.txt#line=3",
+            "1",
+            "motorcycle",
+            (15.0, 30.0, 75.0, 90.0),
+            "motorcycle",
+            MappingAction.MAP,
+        )
+
+        proposals, reviews, evidence = self.propose(
+            [self.vehicle, second_vehicle, self.person]
+        )
+
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0].state, "unresolved")
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(
+            sum(row.state == "ambiguous" for row in evidence),
+            2,
+        )
+
+    def test_evidence_records_round_trip_through_parquet(self):
+        _, _, evidence = self.propose([self.vehicle, self.person])
+        path = self.root / "evidence.parquet"
+
+        write_records(path, evidence, CorrectionEvidence)
+
+        self.assertEqual(list(read_records(path, CorrectionEvidence)), evidence)
+
+
+if __name__ == "__main__":
+    unittest.main()
