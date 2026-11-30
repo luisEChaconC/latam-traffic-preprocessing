@@ -7,6 +7,7 @@
   const unassigned = document.getElementById("unassigned");
   const images = new Map(bundle.images.map((image) => [image.image_id, image]));
   const groups = new Map(Object.entries(bundle.groups).map(([id, members]) => [id, [...members]]));
+  let groupOrder = [...groups.keys()];
   const knownMemberships = new Map([...groups.entries()].map(([id, members]) => [id, [...members]]));
   const lineageReasons = new Map([...groups.keys()].map((id) => [id,
     [...new Set((bundle.scene_flags[id] || []).map((item) => item.reason))].sort()
@@ -69,7 +70,8 @@
     value: map.get(id),
   }]));
   const captureSession = ({ groupIds, membershipIds = [], lineageIds = membershipIds,
-    groupStateIds = groupIds, sceneSelectionIds = groupIds, imageIds = [], unassignedImageIds = [],
+    groupStateIds = groupIds, sceneSelectionIds = groupIds, orderIds = groupIds,
+    imageIds = [], unassignedImageIds = [],
     clearSelectedImages = false }) => ({
     groups: captureEntries(groups, groupStateIds),
     knownMemberships: captureEntries(knownMemberships, membershipIds.filter((id) => !knownMemberships.has(id))),
@@ -77,6 +79,7 @@
     unassignedImageIds: [...unassignedImageIds],
     accepted: new Map([...new Set(groupIds)].map((id) => [id, accepted.has(id)])),
     previouslyReviewed: new Map([...new Set(groupIds)].map((id) => [id, previouslyReviewed.has(id)])),
+    groupOrder: new Map([...new Set(orderIds)].map((id) => [id, groupOrder.indexOf(id)])),
     sceneSelectionIds: [...new Set(sceneSelectionIds)],
     selectedSceneIds: [...new Set(sceneSelectionIds)].filter((id) => selectedScenes.has(id)),
     imageSelectionIds: clearSelectedImages ? [...new Set(imageIds)] : [],
@@ -101,12 +104,28 @@
     state.unassignedImageIds.forEach((id) => unassignedIds.add(id));
     restoreFlags(accepted, state.accepted);
     restoreFlags(previouslyReviewed, state.previouslyReviewed);
+    const orderIds = new Set(state.groupOrder.keys());
+    groupOrder = groupOrder.filter((id) => !orderIds.has(id));
+    [...state.groupOrder].filter(([, index]) => index >= 0).sort((left, right) => left[1] - right[1])
+      .forEach(([id, index]) => groupOrder.splice(Math.min(index, groupOrder.length), 0, id));
     state.sceneSelectionIds.forEach((id) => selectedScenes.delete(id));
     state.selectedSceneIds.forEach((id) => selectedScenes.add(id));
     state.imageSelectionIds.forEach((id) => selectedImages.delete(id));
     state.selectedImageIds.forEach((id) => selectedImages.add(id));
     operations.splice(state.operationCount);
     undoStack.splice(state.undoCount);
+  };
+  const replaceGroupOrder = (previousIds, resultingIds) => {
+    const affected = new Set([...previousIds, ...resultingIds]);
+    const previousIndexes = previousIds.map((id) => groupOrder.indexOf(id)).filter((index) => index >= 0);
+    let insertAt = groupOrder.length;
+    if (previousIndexes.length) {
+      insertAt = 0;
+      for (let index = 0; index < Math.min(...previousIndexes); index += 1)
+        if (!affected.has(groupOrder[index])) insertAt += 1;
+    }
+    groupOrder = groupOrder.filter((id) => !affected.has(id));
+    groupOrder.splice(insertAt, 0, ...resultingIds);
   };
   const record = ({ action, inputSceneIds, inputImageIds, resultingGroups, resultingSceneIds, consumedSceneIds,
     reason, reviewedImageIds, undoState, acceptance = null, evidenceHandling = "" }) => {
@@ -192,9 +211,11 @@
     if (visiblePreviews.has(id) && decodedPreviews.has(id)) displayed.add(id);
   };
   const render = () => {
+    const reasonValue = controls.querySelector("#reason")?.value || "";
+    const targetId = controls.querySelector("#target")?.value || "";
     document.querySelectorAll("img[data-displayed]").forEach((image) => observer.unobserve(image));
     visiblePreviews.clear();
-    sceneList.innerHTML = `<h2>Grupos propuestos (${groups.size})</h2>${[...groups.entries()].map(([id, members]) => {
+    sceneList.innerHTML = `<h2>Grupos propuestos (${groups.size})</h2>${groupOrder.map((id) => [id, groups.get(id)]).filter(([, members]) => members).map(([id, members]) => {
       const reasons = lineageReasons.get(id) || [];
       const neighbors = (bundle.candidate_neighbors[id] || []).filter((neighbor) => groups.has(neighbor));
       const alreadyAccepted = accepted.has(id) || previouslyReviewed.has(id);
@@ -214,14 +235,16 @@
       <button id="select-unassigned">Seleccionar todas</button> <button id="clear-unassigned">Quitar selección</button>
       <div class="image-grid">${[...unassignedIds].sort().map(imageCard).join("")}</div>`;
     controls.innerHTML = `<div class="toolbar"><strong>Operaciones: ${operations.length}</strong>
-      <label>Motivo / tratamiento de evidencia previa <input id="reason" maxlength="1000" placeholder="Describe brevemente la decisión"></label>
+      <label>Motivo / tratamiento de evidencia previa <input id="reason" maxlength="1000" placeholder="Describe brevemente la decisión" ${actionRunning ? "disabled" : ""}></label>
       <button id="undo" ${undoStack.length ? "" : "disabled"}>Deshacer última propuesta</button>
       ${button("merge", "Unir grupos seleccionados")}
       ${button("split", "Separar selección de un grupo")}
-      <label>Destino para reasignar <select id="target"><option value="">Elige un grupo</option>${[...groups.keys()].map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join("")}</select></label>
+      <label>Destino para reasignar <select id="target" ${actionRunning ? "disabled" : ""}><option value="">Elige un grupo</option>${groupOrder.filter((id) => groups.has(id)).map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join("")}</select></label>
       ${button("reassign", "Reasignar imágenes seleccionadas")}
       ${button("create", "Crear grupo con imágenes sin asignar")}</div>
       <details><summary>Propuestas de esta sesión (${operations.length})</summary><ol>${operations.map((op) => `<li>${esc(op.action)} · ${esc(op.operation_id)} · ${op.affected_image_ids.length} imágenes</li>`).join("")}</ol></details>`;
+    controls.querySelector("#reason").value = reasonValue;
+    controls.querySelector("#target").value = groups.has(targetId) ? targetId : "";
     controls.querySelector("#undo").onclick = () => run(async () => {
       const previous = undoStack.pop();
       if (!previous) return;
@@ -275,6 +298,7 @@
       selectedScenes.delete(newId);
       memberIds.forEach((id) => selectedImages.delete(id));
       groups.set(newId, merged);
+      replaceGroupOrder(sources, [newId]);
       record({ action: "merge", inputSceneIds: sources, inputImageIds: memberIds,
         resultingGroups: [merged], resultingSceneIds: [newId], consumedSceneIds: sources, reason, reviewedImageIds: viewed,
         undoState,
@@ -300,6 +324,7 @@
       resultIds.forEach((id) => selectedScenes.delete(id));
       results.forEach((part, index) => groups.set(resultIds[index], part));
       sourceMembers.forEach((id) => selectedImages.delete(id));
+      replaceGroupOrder([sceneId], resultIds);
       record({ action: "split", inputSceneIds: [sceneId], inputImageIds: sourceMembers,
         resultingGroups: results, resultingSceneIds: resultIds, consumedSceneIds: [sceneId], reason, reviewedImageIds: viewed,
         undoState,
@@ -331,6 +356,7 @@
       resultIds.forEach((id) => selectedScenes.delete(id));
       results.forEach((part, index) => groups.set(resultIds[index], part));
       affected.forEach((id) => selectedImages.delete(id));
+      replaceGroupOrder([sourceId, targetId], resultIds);
       record({ action: "reassign", inputSceneIds: [sourceId, targetId], inputImageIds: affected,
         resultingGroups: results, resultingSceneIds: resultIds, consumedSceneIds: [sourceId, targetId], reason, reviewedImageIds: viewed,
         undoState,
@@ -349,6 +375,7 @@
       groups.set(id, members);
       selectedScenes.delete(id);
       members.forEach((memberId) => selectedImages.delete(memberId));
+      replaceGroupOrder([], [id]);
       record({ action: "create_group", inputSceneIds: [], inputImageIds: members,
         resultingGroups: [members], resultingSceneIds: [id], consumedSceneIds: [], reason, reviewedImageIds: viewed,
         undoState,
@@ -403,10 +430,18 @@
     if (refuseDuringAction()) return;
     actionRunning = true;
     rejectedWhileBusy = false;
+    const reasonField = controls.querySelector("#reason");
+    const targetField = controls.querySelector("#target");
+    if (reasonField) reasonField.disabled = true;
+    if (targetField) targetField.disabled = true;
     try { await action(); }
     catch (error) { updateStatus(error.message || String(error)); }
     finally {
       actionRunning = false;
+      const currentReasonField = controls.querySelector("#reason");
+      const currentTargetField = controls.querySelector("#target");
+      if (currentReasonField) currentReasonField.disabled = false;
+      if (currentTargetField) currentTargetField.disabled = false;
       if (rejectedWhileBusy) {
         rejectedWhileBusy = false;
         updateStatus("La acción adicional no se aplicó; la operación anterior ya terminó.");
