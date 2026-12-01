@@ -181,10 +181,9 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
     for pair in uploads:
         source = _local_path(pair.local_path, "upload local_path").expanduser().absolute()
         target = _path(pair.cluster_path, "upload cluster_path", absolute=True)
-        if (
-            any(_overlap(target, path) for path in (*reserved, *targets))
-            or logs.is_relative_to(target)
-        ):
+        if _overlap(target, logs):
+            raise ValueError("upload cluster_path overlaps log_directory")
+        if any(_overlap(target, path) for path in (*reserved, *targets)):
             raise ValueError("upload destinations overlap another destination or a reserved path")
         if _overlap(source.resolve(), directory):
             raise ValueError("an upload source overlaps the generated package")
@@ -297,7 +296,8 @@ collection command may export workload results and must leave both scheduler
 logs untouched.
 
 Upload pairs use exact destinations. For a directory source the destination
-receives its contents. Files already staged can be reused. Each generated
+receives its contents. Keep upload destinations separate from the scheduler
+log directory. Files already staged can be reused. Each generated
 package needs a fresh remote staging directory and permits one submission.
 If submission is ambiguous, inspect the queue and accounting for
 `{config["job_name"]}` before deciding whether to generate a new package.
