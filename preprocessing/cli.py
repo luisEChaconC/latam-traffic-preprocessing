@@ -22,6 +22,7 @@ from .duplicate_review import export_duplicate_review
 from .runner import run_inventory, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
 from .scenes import extract_scene_features, run_scene_grouping
+from .slurm import prepare_slurm_job, request_from_dict
 from .viewers.scene_review_viewer.scene_review_viewer import export_scene_review
 
 
@@ -209,6 +210,11 @@ def main(argv=None):
     )
     cvat_import.add_argument("--output", required=True, type=Path)
     cvat_import.add_argument("--import-revision", type=int, default=1)
+    slurm_package = commands.add_parser(
+        "slurm-package", help="Generate a portable manual Slurm job package"
+    )
+    slurm_package.add_argument("--request", required=True, type=Path)
+    slurm_package.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
@@ -382,6 +388,15 @@ def main(argv=None):
                         import_revision=args.import_revision,
                     )
                 )
+            }
+        elif args.command == "slurm-package":
+            request = request_from_dict(json.loads(args.request.read_text(encoding="utf-8")))
+            package = prepare_slurm_job(request, args.output)
+            result = {
+                "directory": str(package.directory),
+                "batch_script": str(package.batch_script),
+                "helper_script": str(package.helper_script),
+                "readme": str(package.readme),
             }
     except (OSError, ValueError, ImportError, RuntimeError) as exc:
         parser.exit(1, f"{args.command.capitalize()} failed: {exc}\n")
