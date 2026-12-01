@@ -4,7 +4,6 @@ import logging
 import webbrowser
 from pathlib import Path
 
-
 from .correction_run import (
     apply_correction_cvat_return_review,
     apply_correction_run,
@@ -16,10 +15,9 @@ from .correction_run import (
     restore_correction_application,
 )
 from .cvat_exchange import export_edit_request, import_edited_annotations
-from .cvat_exchange import export_edit_request, import_edited_annotations
 from .duplicate_preferences import apply_exact_duplicate_selections
 from .duplicate_review import export_duplicate_review
-from .runner import run_inventory, run_provisional_pipeline
+from .runner import run_inventory, run_prelabel, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
 from .scenes import extract_scene_features, run_scene_grouping
 from .slurm import prepare_slurm_job, request_from_dict
@@ -50,6 +48,28 @@ def main(argv=None):
     )
     inventory.add_argument("--phash-distance", type=int, default=None)
     inventory.add_argument("--max-candidates", type=int, default=2_000_000)
+    prelabel = commands.add_parser(
+        "prelabel", help="Generate prelabels for configured datasets"
+    )
+    for name in (
+        "root",
+        "sources",
+        "images",
+        "annotations",
+        "taxonomy",
+        "mapping-rules",
+        "model-mapping",
+        "checkpoint",
+        "output",
+    ):
+        prelabel.add_argument(f"--{name}", required=True, type=Path)
+    prelabel.add_argument("--resume", action="store_true")
+    prelabel.add_argument("--device", default="cpu")
+    prelabel.add_argument("--imgsz", type=int, default=1280)
+    prelabel.add_argument("--confidence", type=float, default=0.50)
+    prelabel.add_argument("--nms-iou", type=float, default=0.50)
+    prelabel.add_argument("--batch-size", type=int, default=16)
+    prelabel.add_argument("--limit-per-dataset", type=int, default=1000)
     provisional = commands.add_parser(
         "provisional", help="Select, assign saved random splits and export a provisional dataset"
     )
@@ -63,6 +83,11 @@ def main(argv=None):
     provisional.add_argument("--val-fraction", required=True, type=float)
     provisional.add_argument("--test-fraction", required=True, type=float)
     provisional.add_argument("--duplicate-application", type=Path)
+    provisional.add_argument(
+        "--prelabel-run",
+        type=Path,
+        help="Completed prelabel run directory containing artifacts/",
+    )
     provisional.add_argument("--copy-images", action="store_true")
     correction_export = commands.add_parser(
         "correction-review-export",
@@ -132,7 +157,10 @@ def main(argv=None):
         required=True,
         action="append",
         type=Path,
-        help="Downstream output directory or run.json, selection.json, or export.json; repeat as needed",
+        help=(
+            "Downstream output directory or run.json, selection.json, "
+            "or export.json; repeat as needed"
+        ),
     )
     for name in ("run", "decisions", "mapping", "output"):
         correction_cvat_request.add_argument(f"--{name}", required=True, type=Path)
@@ -231,6 +259,25 @@ def main(argv=None):
                 max_phash_distance=args.phash_distance,
                 max_candidates=args.max_candidates,
             )
+        elif args.command == "prelabel":
+            result = run_prelabel(
+                args.root,
+                args.sources,
+                args.images,
+                args.annotations,
+                args.taxonomy,
+                args.mapping_rules,
+                args.model_mapping,
+                args.checkpoint,
+                args.output,
+                resume=args.resume,
+                device=args.device,
+                imgsz=args.imgsz,
+                confidence=args.confidence,
+                nms_iou=args.nms_iou,
+                batch_size=args.batch_size,
+                limit_per_dataset=args.limit_per_dataset,
+            )
         elif args.command == "provisional":
             result = run_provisional_pipeline(
                 args.root,
@@ -244,6 +291,7 @@ def main(argv=None):
                 test_fraction=args.test_fraction,
                 duplicate_application=args.duplicate_application,
                 copy_images=args.copy_images,
+                prelabel_run=args.prelabel_run,
             )
         elif args.command == "correction-review-export":
             result = export_correction_run(

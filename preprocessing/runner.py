@@ -1,9 +1,13 @@
 import hashlib
 import json
 import logging
+import re
 import sys
+import tempfile
+import time
+import uuid
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
 
@@ -16,15 +20,18 @@ from .contracts import (
     DuplicateDecision,
     FileInventory,
     FormattingChange,
+    GeneratedAnnotation,
     ImageDecision,
     ImageRecord,
     Issue,
     MappingAction,
+    PrelabelImageOutcome,
     RandomSplitConfig,
     ReviewItem,
     SourceFile,
     SourceInventory,
     SplitAssignment,
+    issue,
 )
 from .duplicates import (
     compute_perceptual_hashes,
@@ -36,11 +43,18 @@ from .export import export_yolo
 from .inspection import inspect_images, inspect_sources
 from .manifest import build_manifest
 from .mapping import apply_mapping, load_rules, load_taxonomy
+from .prelabel import (
+    PrelabelInferenceSettings,
+    load_yolo26s,
+    plan_dataset_prelabel,
+    predict_batch,
+)
 from .reporting import write_reports
 from .selection import select_export_images
 from .sources import freeze_sources
 from .splits import assign_random_splits
 from .storage import read_records, write_json, write_records
+from .validation import valid_dimensions
 from .viewers.duplicate_label_viewer.duplicate_label_viewer import validate_review_artifacts
 
 _LOG = logging.getLogger(__name__)
@@ -470,6 +484,740 @@ def _file_digest(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
+def _read_prelabel_json(path):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON field: {key}")
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError(f"Nonfinite JSON value: {value}")
+
+    return json.loads(
+        Path(path).read_text(encoding="utf-8"),
+        object_pairs_hook=unique_object,
+        parse_constant=reject_constant,
+    )
+
+
+def _read_prelabel_model_mapping(path):
+    document = _read_prelabel_json(path)
+    if (
+        type(document) is not dict
+        or type(document.get("version")) is not int
+        or document["version"] != 1
+        or set(document) != {"version", "classes", "joint_box_targets"}
+    ):
+        raise ValueError("Model mapping must be a version-1 JSON object")
+
+    raw_classes = document["classes"]
+    if type(raw_classes) is not dict:
+        raise ValueError("Model mapping 'classes' must be an object")
+
+    class_mapping = {}
+    for key, target in raw_classes.items():
+        if not key.isdecimal():
+            raise ValueError(f"Invalid checkpoint class ID: {key!r}")
+        class_id = int(key)
+        if class_id in class_mapping:
+            raise ValueError(f"Duplicate checkpoint class ID: {class_id}")
+        if target is not None and (type(target) is not str or not target.strip()):
+            raise ValueError(f"Invalid target for checkpoint class {class_id}")
+        class_mapping[class_id] = target
+
+    joint_targets = document["joint_box_targets"]
+    if (
+        type(joint_targets) is not list
+        or any(type(name) is not str or not name.strip() for name in joint_targets)
+        or len(set(joint_targets)) != len(joint_targets)
+    ):
+        raise ValueError("joint_box_targets must be a list of unique nonempty class names")
+
+    return class_mapping, frozenset(joint_targets)
+
+
+def _prelabel_json_digest(value):
+    encoded = json.dumps(
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _prelabel_checkpoint_directory(output, image_id):
+    return output / "checkpoints" / hashlib.sha256(image_id.encode("utf-8")).hexdigest()
+
+
+def _read_latest_prelabel_attempt(directory, image, run_id):
+    if not directory.exists():
+        return None, 0
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"Invalid image checkpoint directory: {directory}")
+
+    latest = None
+    latest_number = 0
+
+    for path in directory.iterdir():
+        if path.name.startswith(".pending-"):
+            continue
+        match = re.fullmatch(r"attempt-(\d{6})", path.name)
+        if match is None:
+            raise ValueError(f"Unexpected image checkpoint entry: {path}")
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"Image checkpoint attempt is not a directory: {path}")
+
+        attempt_number = int(match.group(1))
+        outcome_rows = list(read_records(path / "outcome.parquet", PrelabelImageOutcome))
+        labels = list(read_records(path / "labels.parquet", GeneratedAnnotation))
+        findings = list(read_records(path / "issues.parquet", Issue))
+
+        if len(outcome_rows) != 1:
+            raise ValueError(f"Checkpoint must contain one image outcome: {path}")
+        outcome = outcome_rows[0]
+        if outcome.run_id != run_id or outcome.image_id != image.image_id:
+            raise ValueError(f"Checkpoint belongs to a different run or image: {path}")
+        if outcome.generated_label_count != len(labels):
+            raise ValueError(f"Checkpoint label count mismatch: {path}")
+        if any(
+            row.run_id != run_id
+            or row.image_id != image.image_id
+            or row.dataset_id != image.dataset_id
+            for row in labels
+        ):
+            raise ValueError(f"Checkpoint contains a label for another image: {path}")
+        if any(row.image_id != image.image_id for row in findings):
+            raise ValueError(f"Checkpoint contains an issue for another image: {path}")
+
+        marker = _read_prelabel_json(path / "complete.json")
+        expected_marker = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "image_id": image.image_id,
+            "attempt": attempt_number,
+            "status": outcome.status,
+            "label_count": len(labels),
+            "issue_count": len(findings),
+        }
+        if marker != expected_marker:
+            raise ValueError(f"Malformed image checkpoint marker: {path / 'complete.json'}")
+        if attempt_number <= latest_number:
+            raise ValueError(f"Repeated image checkpoint attempt number: {path}")
+
+        latest_number = attempt_number
+        latest = (outcome, labels, findings)
+
+    return latest, latest_number
+
+
+def _write_prelabel_attempt(output, image, run_id, outcome, labels, findings):
+    image_directory = _prelabel_checkpoint_directory(output, image.image_id)
+    image_directory.mkdir(parents=True, exist_ok=True)
+    latest, latest_number = _read_latest_prelabel_attempt(image_directory, image, run_id)
+    attempt_number = latest_number + 1
+    destination = image_directory / f"attempt-{attempt_number:06d}"
+
+    if destination.exists():
+        raise FileExistsError(destination)
+    if outcome.generated_label_count != len(labels):
+        raise ValueError("Image outcome count does not match labels")
+    if any(row.image_id != image.image_id or row.run_id != run_id for row in labels):
+        raise ValueError("Attempt labels must belong to the current image and run")
+
+    with tempfile.TemporaryDirectory(prefix=".pending-", dir=image_directory) as temporary:
+        stage = Path(temporary)
+        write_records(stage / "labels.parquet", labels, GeneratedAnnotation)
+        write_records(stage / "outcome.parquet", [outcome], PrelabelImageOutcome)
+        write_records(stage / "issues.parquet", findings, Issue)
+
+        marker = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "image_id": image.image_id,
+            "attempt": attempt_number,
+            "status": outcome.status,
+            "label_count": len(labels),
+            "issue_count": len(findings),
+        }
+        write_json(stage / "complete.json", marker)
+        stage.rename(destination)
+
+    return attempt_number
+
+
+def _prelabel_batches(rows, batch_size):
+    for start in range(0, len(rows), batch_size):
+        yield rows[start : start + batch_size]
+
+
+def _reset_prelabel_gpu_peak(device):
+    if device == "cpu":
+        return
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError(f"CUDA was requested but is unavailable for device {device!r}")
+    torch.cuda.reset_peak_memory_stats(device)
+
+
+def _prelabel_gpu_peak_bytes(device):
+    if device == "cpu":
+        return None
+    import torch
+
+    return torch.cuda.max_memory_allocated(device)
+
+
+def _verify_prelabel_artifacts(artifact_dir, request_sha256):
+    marker_path = artifact_dir / "complete.json"
+    if not marker_path.is_file():
+        raise ValueError(f"Prelabel artifacts have no completion marker: {artifact_dir}")
+
+    marker = _read_prelabel_json(marker_path)
+    run_path = artifact_dir / "run.json"
+    run = _read_prelabel_json(run_path)
+
+    if (
+        marker.get("schema_version") != 1
+        or marker.get("request_sha256") != request_sha256
+        or run.get("request_sha256") != request_sha256
+        or run.get("status") != "complete"
+    ):
+        raise ValueError("Prelabel completion marker does not match the run request")
+
+    record_types = {
+        "labels": GeneratedAnnotation,
+        "outcomes": PrelabelImageOutcome,
+        "issues": Issue,
+    }
+    outputs = marker.get("outputs")
+    if type(outputs) is not dict or outputs.keys() != record_types.keys():
+        raise ValueError("Prelabel completion marker has an invalid output list")
+
+    for name, record_type in record_types.items():
+        reference = outputs[name]
+        path = artifact_dir / reference["path"]
+        if _file_digest(path) != reference["sha256"]:
+            raise ValueError(f"Prelabel output changed after completion: {name}")
+        rows = list(read_records(path, record_type))
+        if len(rows) != reference["record_count"]:
+            raise ValueError(f"Prelabel output count mismatch: {name}")
+
+    if _file_digest(run_path) != marker.get("run_sha256"):
+        raise ValueError("Prelabel run record changed after completion")
+
+    return run
+
+
+def run_prelabel(
+    root: Path,
+    sources: Path,
+    images_path: Path,
+    annotations_path: Path,
+    taxonomy_path: Path,
+    mapping_rules_path: Path,
+    model_mapping_path: Path,
+    checkpoint: Path,
+    output: Path,
+    *,
+    resume: bool = False,
+    device: str = "cpu",
+    imgsz: int = 1280,
+    confidence: float = 0.50,
+    nms_iou: float = 0.50,
+    batch_size: int = 16,
+    limit_per_dataset: int | None = 1000,
+) -> dict:
+    settings = PrelabelInferenceSettings(imgsz, confidence, nms_iou, batch_size)
+    if type(resume) is not bool:
+        raise ValueError("resume must be Boolean")
+    if limit_per_dataset is not None and (
+        type(limit_per_dataset) is not int or limit_per_dataset < 1
+    ):
+        raise ValueError("limit_per_dataset must be a positive integer or None")
+    if device != "cpu" and device != "cuda" and re.fullmatch(r"cuda:\d+", device) is None:
+        raise ValueError("device must be cpu, cuda or cuda:<index>")
+
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+
+    input_paths = {
+        "sources": Path(sources).resolve(strict=True),
+        "images": Path(images_path).resolve(strict=True),
+        "annotations": Path(annotations_path).resolve(strict=True),
+        "taxonomy": Path(taxonomy_path).resolve(strict=True),
+        "mapping_rules": Path(mapping_rules_path).resolve(strict=True),
+        "model_mapping": Path(model_mapping_path).resolve(strict=True),
+        "checkpoint": Path(checkpoint).resolve(strict=True),
+    }
+    if any(not path.is_file() for path in input_paths.values()):
+        raise FileNotFoundError("Every prelabel input must be an existing file")
+
+    output = Path(output).absolute()
+    if not output.parent.is_dir():
+        raise NotADirectoryError(output.parent)
+    output = output.parent.resolve(strict=True) / output.name
+    if output.is_symlink():
+        raise ValueError(f"Prelabel output cannot be a symlink: {output}")
+
+    protected = [root, *(path.parent for path in input_paths.values())]
+    if any(
+        output.is_relative_to(path) or path.is_relative_to(output)
+        for path in protected
+    ):
+        raise ValueError("Prelabel output must be outside source and input directories")
+
+    if output.exists() and not resume:
+        raise FileExistsError(f"Fresh prelabel run requires a new output directory: {output}")
+    if resume and (not output.is_dir() or output.is_symlink()):
+        raise ValueError("Resume requires an existing non-symlink prelabel run directory")
+
+    input_refs = {
+        name: {"path": str(path), "sha256": _file_digest(path)}
+        for name, path in input_paths.items()
+    }
+
+    datasets = load_datasets(input_paths["sources"])
+    taxonomy = load_taxonomy(input_paths["taxonomy"])
+    rules = load_rules(
+        input_paths["mapping_rules"],
+        [dataset.spec for dataset in datasets],
+        taxonomy,
+    )
+    model_class_mapping, joint_box_targets = _read_prelabel_model_mapping(
+        input_paths["model_mapping"]
+    )
+
+    images = list(read_records(input_paths["images"], ImageRecord))
+    annotation_count = sum(
+        1 for _ in read_records(input_paths["annotations"], Annotation)
+    )
+    dataset_ids = {dataset.spec.dataset_id for dataset in datasets}
+    if any(image.dataset_id not in dataset_ids for image in images):
+        raise ValueError("Image manifest references an undeclared dataset")
+    if len({image.image_id for image in images}) != len(images):
+        raise ValueError("Image manifest contains duplicate image IDs")
+
+    model = load_yolo26s(input_paths["checkpoint"])
+    if _file_digest(input_paths["checkpoint"]) != input_refs["checkpoint"]["sha256"]:
+        raise ValueError("Checkpoint changed while loading")
+
+    plans = {}
+    for dataset in datasets:
+        plan = plan_dataset_prelabel(
+            dataset.spec,
+            images,
+            rules,
+            taxonomy,
+            model.names,
+            model_class_mapping,
+            joint_box_targets=joint_box_targets,
+        )
+        if plan is not None:
+            plans[plan.dataset_id] = replace(
+                plan,
+                images=tuple(_select(plan.images, limit_per_dataset)),
+            )
+
+    selected_images = [
+        {"image_id": image.image_id, "dataset_id": dataset_id, "initial_status": "pending"}
+        for dataset_id, plan in sorted(plans.items())
+        for image in plan.images
+    ]
+    if len({row["image_id"] for row in selected_images}) != len(selected_images):
+        raise ValueError("Selected prelabel images must have unique IDs")
+
+    request_data = {
+        "schema_version": 1,
+        "inputs": input_refs,
+        "options": {
+            "root": str(root),
+            "device": device,
+            "inference": asdict(settings),
+            "limit_per_dataset": limit_per_dataset,
+            "annotation_count": annotation_count,
+        },
+        "model": {
+            "architecture": "YOLO26s",
+            "classes": [
+                {"class_id": class_id, "name": name}
+                for class_id, name in sorted(model.names.items())
+            ],
+            "class_mapping": {
+                str(class_id): model_class_mapping[class_id]
+                for class_id in sorted(model_class_mapping)
+            },
+            "joint_box_targets": sorted(joint_box_targets),
+        },
+        "datasets": [
+            {
+                "dataset_id": dataset_id,
+                "missing_classes": list(plan.missing_classes),
+                "model_class_ids": list(plan.model_class_ids),
+            }
+            for dataset_id, plan in sorted(plans.items())
+        ],
+        "selected_images": selected_images,
+    }
+    request_sha256 = _prelabel_json_digest(request_data)
+
+    if any(_file_digest(path) != input_refs[name]["sha256"] for name, path in input_paths.items()):
+        raise ValueError("A prelabel input changed while preparing the run")
+
+    request_path = output / "request.json"
+    if resume:
+        if not request_path.is_file():
+            raise ValueError("Resume requires an existing prelabel request.json")
+        stored_request = _read_prelabel_json(request_path)
+        if (
+            stored_request.get("request_sha256") != request_sha256
+            or stored_request.get("request") != request_data
+        ):
+            raise ValueError("Prelabel inputs or options changed; use a new run directory")
+
+        run_id = stored_request.get("run_id")
+        if type(run_id) is not str or not run_id.strip():
+            raise ValueError("Malformed prelabel run ID")
+
+        artifact_dir = output / "artifacts"
+        if artifact_dir.exists():
+            return _verify_prelabel_artifacts(artifact_dir, request_sha256)
+    else:
+        run_id = uuid.uuid4().hex
+        output.mkdir()
+        write_json(
+            request_path,
+            {
+                "run_id": run_id,
+                "request_sha256": request_sha256,
+                "request": request_data,
+            },
+        )
+
+    (output / "checkpoints").mkdir(exist_ok=True)
+    executions_dir = output / "executions"
+    executions_dir.mkdir(exist_ok=True)
+
+    execution_numbers = []
+    for path in executions_dir.iterdir():
+        match = re.fullmatch(r"execution-(\d{6})\.json", path.name)
+        if match is None:
+            raise ValueError(f"Unexpected prelabel execution entry: {path}")
+        execution_numbers.append(int(match.group(1)))
+    execution_number = max(execution_numbers, default=0) + 1
+
+    execution_started = time.perf_counter()
+    dataset_measurements = {}
+    attempted_images = []
+    batch_settings = settings
+
+    for dataset_id, plan in sorted(plans.items()):
+        dataset_started = time.perf_counter()
+        _reset_prelabel_gpu_peak(device)
+
+        pending = []
+        for image in plan.images:
+            checkpoint_dir = _prelabel_checkpoint_directory(output, image.image_id)
+            latest, _ = _read_latest_prelabel_attempt(checkpoint_dir, image, run_id)
+            if latest is not None and latest[0].status in ("complete", "skipped"):
+                continue
+
+            if image.decode_state != "readable" or not valid_dimensions(image.width, image.height):
+                skip_reason = "image_not_readable_with_original_dimensions"
+                finding = issue(
+                    stage="prelabel",
+                    code="image_not_readable",
+                    source_ref=image.image_path,
+                    message="Image was skipped because it is unreadable or has invalid dimensions.",
+                    image_id=image.image_id,
+                    source_text=image.decode_state,
+                    severity="warning",
+                )
+                outcome = PrelabelImageOutcome(
+                    run_id,
+                    image.image_id,
+                    dataset_id,
+                    "skipped",
+                    0,
+                    skip_reason=skip_reason,
+                )
+                _write_prelabel_attempt(output, image, run_id, outcome, [], [finding])
+                attempted_images.append(image.image_id)
+            else:
+                pending.append(image)
+
+        for batch in _prelabel_batches(pending, settings.batch_size):
+            try:
+                results = predict_batch(
+                    model,
+                    root,
+                    plan,
+                    batch,
+                    run_id=run_id,
+                    settings=batch_settings,
+                    device=device,
+                )
+            except (OSError, ValueError, RuntimeError) as batch_error:
+                _LOG.warning(
+                    "Prelabel batch failed for %s; retrying images individually: %s",
+                    dataset_id,
+                    batch_error,
+                )
+                for image in batch:
+                    try:
+                        result = predict_batch(
+                            model,
+                            root,
+                            plan,
+                            [image],
+                            run_id=run_id,
+                            settings=batch_settings,
+                            device=device,
+                        )[0]
+                    except (OSError, ValueError, RuntimeError) as image_error:
+                        error = f"{type(image_error).__name__}: {image_error}"
+                        finding = issue(
+                            stage="prelabel",
+                            code="image_inference_failed",
+                            source_ref=image.image_path,
+                            message=(
+                                "Inference failed for this image; "
+                                "no partial labels were saved."
+                            ),
+                            image_id=image.image_id,
+                            source_text=error,
+                        )
+                        outcome = PrelabelImageOutcome(
+                            run_id,
+                            image.image_id,
+                            dataset_id,
+                            "failed",
+                            0,
+                            error=error,
+                        )
+                        _write_prelabel_attempt(output, image, run_id, outcome, [], [finding])
+                    else:
+                        outcome = PrelabelImageOutcome(
+                            run_id,
+                            image.image_id,
+                            dataset_id,
+                            "complete",
+                            len(result.annotations),
+                        )
+                        _write_prelabel_attempt(
+                            output,
+                            image,
+                            run_id,
+                            outcome,
+                            list(result.annotations),
+                            list(result.issues),
+                        )
+                    attempted_images.append(image.image_id)
+            else:
+                if {result.image_id for result in results} != {
+                    image.image_id for image in batch
+                }:
+                    raise ValueError("Batched predictions do not cover the requested images")
+                result_by_id = {result.image_id: result for result in results}
+                for image in batch:
+                    result = result_by_id[image.image_id]
+                    outcome = PrelabelImageOutcome(
+                        run_id,
+                        image.image_id,
+                        dataset_id,
+                        "complete",
+                        len(result.annotations),
+                    )
+                    _write_prelabel_attempt(
+                        output,
+                        image,
+                        run_id,
+                        outcome,
+                        list(result.annotations),
+                        list(result.issues),
+                    )
+                    attempted_images.append(image.image_id)
+
+        dataset_measurements[dataset_id] = {
+            "elapsed_seconds": time.perf_counter() - dataset_started,
+            "gpu_peak_memory_bytes": _prelabel_gpu_peak_bytes(device),
+            "images_attempted": sum(
+                image.image_id in attempted_images for image in plan.images
+            ),
+        }
+
+    final_outcomes = []
+    final_labels = []
+    final_issues = []
+
+    for _dataset_id, plan in sorted(plans.items()):
+        for image in plan.images:
+            latest, _ = _read_latest_prelabel_attempt(
+                _prelabel_checkpoint_directory(output, image.image_id),
+                image,
+                run_id,
+            )
+            if latest is None:
+                raise ValueError(f"Selected image has no saved outcome: {image.image_id}")
+            outcome, labels, findings = latest
+            final_outcomes.append(outcome)
+            final_labels.extend(labels)
+            final_issues.extend(findings)
+
+    if time.perf_counter() < execution_started:
+        raise RuntimeError("Invalid prelabel execution timer")
+
+    execution_report = {
+        "execution": execution_number,
+        "run_id": run_id,
+        "status": (
+            "incomplete"
+            if any(row.status == "failed" for row in final_outcomes)
+            else "complete"
+        ),
+        "elapsed_seconds": time.perf_counter() - execution_started,
+        "datasets": dataset_measurements,
+        "images_attempted": len(attempted_images),
+    }
+    write_json(executions_dir / f"execution-{execution_number:06d}.json", execution_report)
+
+    failed_ids = [row.image_id for row in final_outcomes if row.status == "failed"]
+    if failed_ids:
+        return {
+            "state": "incomplete",
+            "run_id": run_id,
+            "output": str(output),
+            "failed_images": failed_ids,
+            "message": (
+                "Resume this run to retry failed images; "
+                "no final completion marker was written."
+            ),
+        }
+
+    if any(row.status == "pending" for row in final_outcomes):
+        raise ValueError("Final outcomes still contain pending images")
+
+    image_counts = Counter(row.status for row in final_outcomes)
+    labels_by_image = Counter(row.image_id for row in final_labels)
+    if any(
+        outcome.generated_label_count != labels_by_image[outcome.image_id]
+        for outcome in final_outcomes
+    ):
+        raise ValueError("Final image outcomes and generated-label counts disagree")
+
+    counts_by_dataset = {}
+    for dataset_id in sorted(plans):
+        dataset_outcomes = [row for row in final_outcomes if row.dataset_id == dataset_id]
+        dataset_labels = [row for row in final_labels if row.dataset_id == dataset_id]
+        dataset_issues = [row for row in final_issues if row.image_id in {
+            outcome.image_id for outcome in dataset_outcomes
+        }]
+        counts_by_dataset[dataset_id] = {
+            "selected_images": len(dataset_outcomes),
+            "complete_images": sum(row.status == "complete" for row in dataset_outcomes),
+            "skipped_images": sum(row.status == "skipped" for row in dataset_outcomes),
+            "failed_images": 0,
+            "generated_labels": len(dataset_labels),
+            "issues": len(dataset_issues),
+        }
+
+    execution_files = sorted(executions_dir.glob("execution-*.json"))
+    execution_refs = [
+        {
+            "path": path.name,
+            "sha256": _file_digest(path),
+        }
+        for path in execution_files
+    ]
+    output_final = output / "artifacts"
+    if output_final.exists():
+        raise FileExistsError(output_final)
+
+    with tempfile.TemporaryDirectory(prefix=".artifacts-", dir=output) as temporary:
+        stage = Path(temporary)
+        output_rows = {
+            "labels": (final_labels, GeneratedAnnotation),
+            "outcomes": (final_outcomes, PrelabelImageOutcome),
+            "issues": (final_issues, Issue),
+        }
+        output_refs = {}
+
+        for name, (rows, record_type) in output_rows.items():
+            path = stage / f"{name}.parquet"
+            write_records(path, rows, record_type)
+            verified = list(read_records(path, record_type))
+            if len(verified) != len(rows):
+                raise ValueError(f"Prelabel output verification failed: {name}")
+            output_refs[name] = {
+                "path": path.name,
+                "sha256": _file_digest(path),
+                "record_type": record_type.__name__,
+                "record_count": len(verified),
+            }
+
+        run_record = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "status": "complete",
+            "model": "YOLO26s",
+            "checkpoint": input_refs["checkpoint"],
+            "request_sha256": request_sha256,
+            "inputs": input_refs,
+            "selected_classes": {
+                dataset_id: list(plan.missing_classes)
+                for dataset_id, plan in sorted(plans.items())
+            },
+            "inference": asdict(settings),
+            "device": device,
+            "limit_per_dataset": limit_per_dataset,
+            "counts": {
+                "datasets": len(plans),
+                "selected_images": len(final_outcomes),
+                "complete_images": image_counts["complete"],
+                "skipped_images": image_counts["skipped"],
+                "failed_images": 0,
+                "generated_labels": len(final_labels),
+                "issues": len(final_issues),
+                "by_dataset": counts_by_dataset,
+            },
+            "measurements": {
+                "executions": execution_refs,
+                "datasets": dataset_measurements,
+            },
+            "outputs": output_refs,
+        }
+        run_path = stage / "run.json"
+        write_json(run_path, run_record)
+
+        for name, (_, record_type) in output_rows.items():
+            list(read_records(stage / output_refs[name]["path"], record_type))
+            if _file_digest(stage / output_refs[name]["path"]) != output_refs[name]["sha256"]:
+                raise ValueError(f"Prelabel output changed during finalization: {name}")
+
+        marker = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "request_sha256": request_sha256,
+            "run_sha256": _file_digest(run_path),
+            "outputs": {
+                name: {
+                    "path": reference["path"],
+                    "sha256": reference["sha256"],
+                    "record_count": reference["record_count"],
+                }
+                for name, reference in output_refs.items()
+            },
+        }
+        write_json(stage / "complete.json", marker)
+        stage.rename(output_final)
+
+    return run_record
 
 def run_provisional_pipeline(
     root: Path,
@@ -484,12 +1232,20 @@ def run_provisional_pipeline(
     test_fraction: float,
     duplicate_application: Path | None = None,
     copy_images: bool = False,
+    prelabel_run: Path | None = None,
 ) -> dict:
     # Run selection, saved random assignments and export in one fresh directory.
     root = Path(root).resolve(strict=True)
     output = Path(output).absolute()
     mapped_annotations = Path(mapped_annotations).resolve(strict=True)
     taxonomy = Path(taxonomy).resolve(strict=True)
+    if prelabel_run is not None:
+        prelabel_run = Path(prelabel_run)
+        if prelabel_run.is_symlink():
+            raise ValueError("Prelabel run directory cannot be a symlink")
+        prelabel_run = prelabel_run.resolve(strict=True)
+        if not prelabel_run.is_dir():
+            raise NotADirectoryError(prelabel_run)
     config = RandomSplitConfig(seed, train_fraction, val_fraction, test_fraction)
 
     if not root.is_dir() or not output.parent.is_dir():
@@ -500,6 +1256,8 @@ def run_provisional_pipeline(
     artifacts = validate_review_artifacts(input_artifacts)
     artifact_paths = [Path(value["path"]).resolve(strict=True) for value in artifacts.values()]
     protected = [root, mapped_annotations.parent, taxonomy.parent]
+    if prelabel_run is not None:
+        protected.append(prelabel_run)
     protected.extend(path.parent for path in artifact_paths)
 
     if duplicate_application is not None:
@@ -524,6 +1282,7 @@ def run_provisional_pipeline(
         taxonomy,
         output / "01_selection",
         duplicate_application=duplicate_application,
+        prelabel_run=prelabel_run,
     )
     selection = json.loads(selection_path.read_text(encoding="utf-8"))
     manifest_ref = selection["manifest_ref"]

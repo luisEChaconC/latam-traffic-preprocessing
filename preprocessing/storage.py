@@ -20,19 +20,20 @@ from .contracts import (
     DuplicateDecision,
     ExperimentalPartitionAssignment,
     FormattingChange,
+    GeneratedAnnotation,
     ImageAssessment,
     ImageAssessmentDecision,
     ImageDecision,
     ImageRecord,
     Issue,
     MappingAction,
+    PrelabelImageOutcome,
     ReviewDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
     SourceFile,
     SplitAssignment,
-    
 )
 
 Record = TypeVar(
@@ -47,9 +48,11 @@ Record = TypeVar(
     FormattingChange,
     DuplicateCandidate,
     DuplicateDecision,
+    GeneratedAnnotation,
     ImageDecision,
     ImageAssessment,
     ImageAssessmentDecision,
+    PrelabelImageOutcome,
     ReviewDecision,
     ReviewItem,
     SceneAssignment,
@@ -68,6 +71,14 @@ _SPECS = {
     Annotation: (
         "annotation_id:s image_id:s source_ref:s raw_class_id:s? raw_class_name:s? "
         "bbox_xyxy:box target_class:s? mapping_action:action"
+    ),
+    GeneratedAnnotation: (
+        "annotation_id:s image_id:s dataset_id:s target_class:s "
+        "bbox_xyxy:box confidence:f run_id:s origin:prelabel_origin"
+    ),
+    PrelabelImageOutcome: (
+        "run_id:s image_id:s dataset_id:s status:prelabel_status "
+        "generated_label_count:i error:s? skip_reason:s?"
     ),
     AnnotationObservation: (
         "image_id:s? source_ref:s declared_format:s? parse_state:s label_state:s record_count:i?"
@@ -126,6 +137,8 @@ _TYPES = {
     "scene_state": pa.string(),
     "strings": pa.list_(pa.field("element", pa.string(), nullable=False)),
     "box": pa.list_(pa.field("element", pa.float64(), nullable=False), 4),
+    "prelabel_origin": pa.string(),
+    "prelabel_status": pa.string(),
 }
 _BATCH_SIZE = 1024
 
@@ -164,6 +177,15 @@ def _validate(value, kind, context, *, reading=False):
         valid = type(value) is str and value in ("proposed", "reviewed", "unresolved")
     elif kind == "split":
         valid = type(value) is str and value in ("train", "val", "test")
+    elif kind == "prelabel_origin":
+        valid = type(value) is str and value == "prelabel"
+    elif kind == "prelabel_status":
+        valid = type(value) is str and value in (
+            "pending",
+            "complete",
+            "skipped",
+            "failed",
+        )
     elif kind == "i":
         valid = type(value) is int and -(2**63) <= value < 2**63
     elif kind == "b":
