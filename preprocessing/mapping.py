@@ -82,13 +82,6 @@ def load_rules(
     if len(datasets_by_id) != len(datasets):
         raise ValueError("Dataset IDs must be unique")
 
-    unknown_datasets = set(configured_datasets) - set(datasets_by_id)
-
-    if unknown_datasets:
-        raise ValueError(
-            f"Mapping references unknown datasets: {sorted(unknown_datasets)}"
-        )
-
     missing_datasets = set(datasets_by_id) - set(configured_datasets)
 
     if missing_datasets:
@@ -97,7 +90,9 @@ def load_rules(
     taxonomy_names = set(taxonomy.values())
     rules: list[ClassRule] = []
 
-    for dataset_id, dataset_data in configured_datasets.items():
+    for dataset_id, spec in datasets_by_id.items():
+        dataset_data = configured_datasets[dataset_id]
+
         if not isinstance(dataset_data, Mapping):
             raise ValueError(f"Dataset {dataset_id!r} must define a mapping")
 
@@ -105,7 +100,6 @@ def load_rules(
         if not isinstance(classes, Mapping):
             raise ValueError(f"Dataset {dataset_id!r} must define a 'classes' mapping")
 
-        spec = datasets_by_id[dataset_id]
         seen_class_ids: set[str] = set()
 
         for class_id, rule_data in classes.items():
