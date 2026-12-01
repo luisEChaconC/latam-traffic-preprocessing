@@ -1,2 +1,47 @@
 version: 1
-datasets: {}
+datasets:
+  04_utuav_a:
+    classes:
+      "0":
+        original_name: motorbike
+        action: map
+        target_class: motorcycle
+        reason: "The source catalog defines ID 0 as motorbike; the approved mapping targets motorcycle."
+      "1":
+        original_name: car
+        action: map
+        target_class: car
+        reason: "The source catalog defines ID 1 as car, matching the approved target class."
+      "2":
+        original_name: bus
+        action: map
+        target_class: bus
+        reason: "The source catalog defines ID 2 as bus, matching the approved target class."
+
+  08_top_view_vehicle_detection:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+        reason: "The source catalog defines ID 0 as Bus, matching the approved target class."
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+        reason: "The source catalog defines ID 1 as Car, matching the approved target class."
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+        reason: "The source catalog defines ID 2 as Motorcycle, matching the approved target class."
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+        reason: "The approved source rule maps pickup classes to car."
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+        reason: "The source catalog defines ID 4 as Truck, matching the approved target class."
