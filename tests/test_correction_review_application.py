@@ -66,6 +66,18 @@ class LoadCorrectionReviewDecisionsTests(unittest.TestCase):
         self.assertEqual(len(decisions), 1)
         self.assertEqual(decisions[0].review_id, "review-1")
         self.assertEqual(decisions[0].outcome, "accept")
+    
+    def test_loads_edit_decision_for_matching_bundle(self):
+        self.document["decisions"][0]["outcome"] = "edit"
+        self.write_decisions()
+
+        decisions = load_correction_review_decisions(
+            self.bundle_path,
+            self.decisions_path,
+            expected_base_annotations_ref="annotations-v1",
+        )
+
+        self.assertEqual(decisions[0].outcome, "edit")
 
     def test_rejects_decisions_for_another_snapshot(self):
         self.document["viewer_snapshot_id"] = "0" * 64

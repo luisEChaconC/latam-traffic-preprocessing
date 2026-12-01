@@ -48,6 +48,7 @@
 
       const decision = decisions.get(item.review_id);
       const acceptDisabled = item.state !== "proposed" || !image.preview || !actor;
+      const editDisabled = !image.preview || !actor;
       const decisionInputId = `reason-${item.review_id}`;
 
       return `<article>
@@ -60,6 +61,8 @@
         <div>
           <button data-action="accept" data-review="${esc(item.review_id)}"
             ${acceptDisabled ? "disabled" : ""}>Aceptar</button>
+          <button data-action="edit" data-review="${esc(item.review_id)}"
+            ${editDisabled ? "disabled" : ""}>Marcar para edición CVAT</button>
           <button data-action="reject" data-review="${esc(item.review_id)}"
             ${!actor ? "disabled" : ""}>Rechazar</button>
           <button data-action="defer" data-review="${esc(item.review_id)}"
@@ -118,3 +121,5 @@
 
   render();
 })();
+
+acceptDisabled

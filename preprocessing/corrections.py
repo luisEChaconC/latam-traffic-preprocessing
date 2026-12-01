@@ -54,6 +54,13 @@ def _pair_metrics(person: Annotation, vehicle: Annotation) -> dict[str, float]:
         ) / vehicle_height,
     }
 
+_ALREADY_COMPLIANT_RULE = "already_compliant_remove_person_v1"
+
+
+def _box_contains(outer, inner) -> bool:
+    ox1, oy1, ox2, oy2 = outer
+    ix1, iy1, ix2, iy2 = inner
+    return ox1 <= ix1 and oy1 <= iy1 and ix2 <= ox2 and iy2 <= oy2
 
 def _is_candidate(metrics: dict[str, float], rule: Mapping[str, object]) -> bool:
     overlap = metrics["intersection_over_person_area"]
@@ -381,18 +388,34 @@ def propose_changes(
                     if vehicle.target_class == classes["motorcycle"]
                     else "bicycle"
                 )
-                boxes = (vehicle.bbox_xyxy, person.bbox_xyxy)
-                joint_box = (
-                    min(box[0] for box in boxes),
-                    min(box[1] for box in boxes),
-                    max(box[2] for box in boxes),
-                    max(box[3] for box in boxes),
+                already_included = _box_contains(
+                    vehicle.bbox_xyxy,
+                    person.bbox_xyxy,
                 )
+
+                if already_included:
+                    joint_box = vehicle.bbox_xyxy
+                    rule_id = _ALREADY_COMPLIANT_RULE
+                    reason = (
+                        "Person box is inside the vehicle box; confirm whether "
+                        "this is the same occupant. Acceptance removes only the "
+                        "person annotation."
+                    )
+                else:
+                    boxes = (vehicle.bbox_xyxy, person.bbox_xyxy)
+                    joint_box = (
+                        min(box[0] for box in boxes),
+                        min(box[1] for box in boxes),
+                        max(box[2] for box in boxes),
+                        max(box[3] for box in boxes),
+                    )
+                    rule_id = f"{rule_name}_joint_box_v1"
+                    reason = "Possible occupant association; human confirmation required"
+
                 touches_border = any(
                     x1 == 0 or y1 == 0 or x2 == image.width or y2 == image.height
-                    for x1, y1, x2, y2 in boxes
+                    for x1, y1, x2, y2 in (vehicle.bbox_xyxy, person.bbox_xyxy)
                 )
-                reason = "Possible occupant association; human confirmation required"
                 if touches_border:
                     reason += "; a box touches the image boundary"
 
@@ -405,7 +428,7 @@ def propose_changes(
                     reason=reason,
                     target_class=vehicle.target_class,
                     bbox_xyxy=joint_box,
-                    rule_id=f"{rule_name}_joint_box_v1",
+                    rule_id=rule_id,
                 )
                 pair_state = "candidate"
 
@@ -555,6 +578,27 @@ def accepted_change_from_proposal(
         proposal.proposal_id,
         decision.decision_id,
     )
+
+    if proposal.rule_id == _ALREADY_COMPLIANT_RULE:
+        people = [row for row in parents if row.target_class == "person"]
+        if (
+            len(parents) != 2
+            or len(vehicles) != 1
+            or len(people) != 1
+            or proposal.bbox_xyxy != vehicles[0].bbox_xyxy
+        ):
+            raise ValueError("Invalid already-compliant removal proposal")
+
+        return AnnotationChange(
+            change_id=change_id,
+            image_id=proposal.image_id,
+            base_annotations_ref=review.base_artifact_ref,
+            parent_annotation_ids=(people[0].annotation_id,),
+            replacement_annotations=(),
+            rule_id=proposal.rule_id,
+            decision_ref=decision.decision_id,
+        )
+
     replacement = Annotation(
         annotation_id=stable_id(
             "motorcycle-bicycle-proposal-replacement-v1", proposal.proposal_id
@@ -672,6 +716,7 @@ def apply_changes(
             raise ValueError("Image manifest contains duplicate image IDs")
 
     decisions_by_review = {}
+    decisions_by_id = {}
     decision_ids = set()
     for decision in decisions:
         if (
@@ -691,8 +736,9 @@ def apply_changes(
 
         decision_ids.add(decision.decision_id)
         decisions_by_review[decision.review_id] = decision
+        decisions_by_id[decision.decision_id] = decision
 
-    changes_by_review = {}
+    changes_by_decision = {}
     for change in changes:
         if not change.change_id.strip() or change.change_id in {
             row.change_id for row in changes if row is not change
@@ -705,15 +751,13 @@ def apply_changes(
         ) != len(change.parent_annotation_ids):
             raise ValueError(f"Change {change.change_id} has invalid parent IDs")
 
-        review_id = stable_id(
-            "motorcycle-bicycle-review-v1",
-            base_annotations_ref,
-            change.image_id,
-            *sorted(change.parent_annotation_ids),
-        )
-        if review_id in changes_by_review:
-            raise ValueError(f"Multiple changes target review {review_id}")
-        changes_by_review[review_id] = change
+        if not change.decision_ref.strip():
+            raise ValueError(f"Change {change.change_id} has an empty decision reference")
+        if change.decision_ref in changes_by_decision:
+            raise ValueError(
+                f"Multiple changes reference decision {change.decision_ref}"
+            )
+        changes_by_decision[change.decision_ref] = change
 
         for parent_id in change.parent_annotation_ids:
             parent = annotations_by_id.get(parent_id)
@@ -722,30 +766,59 @@ def apply_changes(
             if parent.image_id != change.image_id:
                 raise ValueError(f"Change {change.change_id} has a parent from another image")
 
-    unknown_reviews = decisions_by_review.keys() - changes_by_review.keys()
-    if unknown_reviews:
-        raise ValueError(f"Decisions reference unknown changes: {sorted(unknown_reviews)}")
+    decisions_without_changes = decision_ids - set(changes_by_decision)
+    if decisions_without_changes:
+        raise ValueError(
+            "Decisions reference unknown changes: "
+            f"{sorted(decisions_without_changes)}"
+        )
 
     consumed_parent_ids = set()
     replacement_rows = []
     replacement_ids = set()
 
-    for review_id, change in sorted(changes_by_review.items()):
-        decision = decisions_by_review.get(review_id)
+    for decision_id, change in sorted(changes_by_decision.items()):
+        decision = decisions_by_id.get(decision_id)
 
         # No decision, rejection, deferral, or a CVAT edit awaiting acceptance leaves
         # the current annotations untouched.
         if decision is None or decision.outcome != "accept":
             continue
 
-        if change.decision_ref != decision.decision_id:
-            raise ValueError(f"Change {change.change_id} does not reference its accepting decision")
         if consumed_parent_ids.intersection(change.parent_annotation_ids):
             raise ValueError("An annotation parent is consumed by multiple accepted changes")
+
+        parents = [annotations_by_id[key] for key in change.parent_annotation_ids]
+
+        if not change.replacement_annotations:
+            if (
+                change.rule_id != _ALREADY_COMPLIANT_RULE
+                or len(parents) != 1
+                or parents[0].target_class != "person"
+            ):
+                raise ValueError("Invalid person-only removal change")
+
+            image = images_by_id.get(change.image_id)
+            if (
+                image is None
+                or image.decode_state != "readable"
+                or not valid_dimensions(image.width, image.height)
+                or not valid_box(parents[0].bbox_xyxy, image.width, image.height)
+            ):
+                raise ValueError(
+                    f"Removal {change.change_id} has invalid image or parent geometry"
+                )
+
+            consumed_parent_ids.add(parents[0].annotation_id)
+            continue
+
+        if change.rule_id == _ALREADY_COMPLIANT_RULE:
+            raise ValueError(
+                "Already-compliant change must not have replacement annotations"
+            )
         if len(change.replacement_annotations) != 1:
             raise ValueError(f"Accepted merge {change.change_id} must have one joint box")
 
-        parents = [annotations_by_id[key] for key in change.parent_annotation_ids]
         vehicle_parents = [
             row for row in parents if row.target_class in ("motorcycle", "bicycle")
         ]
