@@ -1232,12 +1232,20 @@ def run_provisional_pipeline(
     test_fraction: float,
     duplicate_application: Path | None = None,
     copy_images: bool = False,
+    prelabel_run: Path | None = None,
 ) -> dict:
     # Run selection, saved random assignments and export in one fresh directory.
     root = Path(root).resolve(strict=True)
     output = Path(output).absolute()
     mapped_annotations = Path(mapped_annotations).resolve(strict=True)
     taxonomy = Path(taxonomy).resolve(strict=True)
+    if prelabel_run is not None:
+        prelabel_run = Path(prelabel_run)
+        if prelabel_run.is_symlink():
+            raise ValueError("Prelabel run directory cannot be a symlink")
+        prelabel_run = prelabel_run.resolve(strict=True)
+        if not prelabel_run.is_dir():
+            raise NotADirectoryError(prelabel_run)
     config = RandomSplitConfig(seed, train_fraction, val_fraction, test_fraction)
 
     if not root.is_dir() or not output.parent.is_dir():
@@ -1248,6 +1256,8 @@ def run_provisional_pipeline(
     artifacts = validate_review_artifacts(input_artifacts)
     artifact_paths = [Path(value["path"]).resolve(strict=True) for value in artifacts.values()]
     protected = [root, mapped_annotations.parent, taxonomy.parent]
+    if prelabel_run is not None:
+        protected.append(prelabel_run)
     protected.extend(path.parent for path in artifact_paths)
 
     if duplicate_application is not None:
@@ -1272,6 +1282,7 @@ def run_provisional_pipeline(
         taxonomy,
         output / "01_selection",
         duplicate_application=duplicate_application,
+        prelabel_run=prelabel_run,
     )
     selection = json.loads(selection_path.read_text(encoding="utf-8"))
     manifest_ref = selection["manifest_ref"]
