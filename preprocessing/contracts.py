@@ -82,6 +82,97 @@ class Annotation:
     target_class: str | None = None
     mapping_action: MappingAction = MappingAction.UNMAPPED
 
+@dataclass(frozen=True)
+class GeneratedAnnotation:
+    # A model-generated label that has passed image-frame geometry validation.
+    annotation_id: str
+    image_id: str
+    dataset_id: str
+    target_class: str
+    bbox_xyxy: tuple[float, float, float, float]
+    confidence: float
+    run_id: str
+    origin: Literal["prelabel"] = "prelabel"
+
+    def __post_init__(self) -> None:
+        for name in (
+            "annotation_id",
+            "image_id",
+            "dataset_id",
+            "target_class",
+            "run_id",
+        ):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if type(self.origin) is not str or self.origin != "prelabel":
+            raise ValueError("Generated annotation origin must be 'prelabel'")
+
+        if (
+            type(self.bbox_xyxy) is not tuple
+            or len(self.bbox_xyxy) != 4
+            or any(type(value) is not float or not math.isfinite(value)
+                   for value in self.bbox_xyxy)
+        ):
+            raise ValueError("Generated annotation box must contain four finite floats")
+
+        x1, y1, x2, y2 = self.bbox_xyxy
+        if not (0 <= x1 < x2 and 0 <= y1 < y2):
+            raise ValueError("Generated annotation box must have positive extent")
+
+        if (
+            type(self.confidence) is not float
+            or not math.isfinite(self.confidence)
+            or not 0 <= self.confidence <= 1
+        ):
+            raise ValueError("confidence must be finite and between zero and one")
+
+
+@dataclass(frozen=True)
+class PrelabelImageOutcome:
+    # The latest processing outcome for one image in a prelabel run.
+    run_id: str
+    image_id: str
+    dataset_id: str
+    status: Literal["pending", "complete", "skipped", "failed"]
+    generated_label_count: int
+    error: str | None = None
+    skip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("run_id", "image_id", "dataset_id"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if type(self.status) is not str or self.status not in (
+            "pending",
+            "complete",
+            "skipped",
+            "failed",
+        ):
+            raise ValueError(f"Unsupported prelabel image status: {self.status!r}")
+
+        if type(self.generated_label_count) is not int or self.generated_label_count < 0:
+            raise ValueError("generated_label_count must be a nonnegative integer")
+
+        for name in ("error", "skip_reason"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not str or not value.strip()):
+                raise ValueError(f"{name} must be nonempty text or None")
+
+        if self.status == "failed":
+            if self.error is None or self.skip_reason is not None:
+                raise ValueError("Failed outcomes require error and cannot have skip_reason")
+        elif self.status == "skipped":
+            if self.skip_reason is None or self.error is not None:
+                raise ValueError("Skipped outcomes require skip_reason and cannot have error")
+        elif self.error is not None or self.skip_reason is not None:
+            raise ValueError("Only failed or skipped outcomes may have a reason")
+
+        if self.status != "complete" and self.generated_label_count != 0:
+            raise ValueError("Only complete outcomes may contain generated labels")
 
 @dataclass(frozen=True)
 class Issue:
