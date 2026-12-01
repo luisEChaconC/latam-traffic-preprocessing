@@ -210,7 +210,7 @@ datasets:
         action: map
         target_class: truck
 
-  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov8__train:
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__train:
     classes: &vehicle_image_mapping
       "0":
         original_name: Bus
@@ -232,18 +232,6 @@ datasets:
         original_name: Truck
         action: map
         target_class: truck
-  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov8__valid:
-    classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov8__test:
-    classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov9__train:
-    classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov9__valid:
-    classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov9__test:
-    classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__train:
-    classes: *vehicle_image_mapping
   14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__valid:
     classes: *vehicle_image_mapping
   14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__test:
