@@ -62,6 +62,11 @@ def _box_contains(outer, inner) -> bool:
     ix1, iy1, ix2, iy2 = inner
     return ox1 <= ix1 and oy1 <= iy1 and ix2 <= ox2 and iy2 <= oy2
 
+
+def _is_disabled_rule(rule: Mapping[str, object]) -> bool:
+    return all(value is None for value in rule.values())
+
+
 def _is_candidate(metrics: dict[str, float], rule: Mapping[str, object]) -> bool:
     overlap = metrics["intersection_over_person_area"]
     close = metrics["normalized_center_distance"] <= float(
@@ -337,12 +342,13 @@ def propose_changes(
             rule = rules[rule_name]
             if type(rule) is not dict:
                 raise ValueError(f"Malformed candidate rule: {rule_name}")
+            disabled_rule = _is_disabled_rule(rule)
 
             for person in people:
                 metrics = _pair_metrics(person, vehicle)
                 pair = (vehicle.annotation_id, person.annotation_id)
                 metrics_by_pair[pair] = metrics
-                if _is_candidate(metrics, rule):
+                if not disabled_rule and _is_candidate(metrics, rule):
                     candidate_pairs.add(pair)
                     vehicle_node = ("vehicle", vehicle.annotation_id)
                     person_node = ("person", person.annotation_id)
@@ -916,7 +922,7 @@ _UniqueKeyLoader.add_constructor(
 
 
 def load_correction_policy(path: Path) -> dict[str, object]:
-    """Load and strictly validate a version-1 motorcycle/bicycle policy."""
+    """Load a version-1 policy; an all-null class rule is disabled."""
     path = Path(path).resolve(strict=True)
     raw = path.read_bytes()
 
@@ -998,6 +1004,13 @@ def load_correction_policy(path: Path) -> dict[str, object]:
         rule = rules[vehicle]
         if type(rule) is not dict or set(rule) != threshold_names:
             raise ValueError(f"Policy rule {vehicle!r} has missing or unexpected thresholds")
+
+        if all(value is None for value in rule.values()):
+            continue
+        if any(value is None for value in rule.values()):
+            raise ValueError(
+                f"{vehicle}: thresholds must be numeric or all null to disable the rule"
+            )
 
         values = {}
         for name, value in rule.items():
