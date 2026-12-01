@@ -227,6 +227,11 @@ def publish_correction_review(
     ]
 
     output_dir.mkdir(parents=True)
+    write_records(
+        output_dir / "base_annotations.parquet",
+        annotations,
+        Annotation,
+    )
     write_records(output_dir / "effective_annotations.parquet", effective, Annotation)
     write_records(output_dir / "correction_proposals.parquet", proposals, CorrectionProposal)
     write_records(output_dir / "correction_evidence.parquet", evidence, CorrectionEvidence)
@@ -243,6 +248,8 @@ def publish_correction_review(
     )
 
     counts = {
+        "base_annotations.parquet": len(annotations),
+        "effective_annotations.parquet": len(effective),
         "effective_annotations.parquet": len(effective),
         "correction_proposals.parquet": len(proposals),
         "correction_evidence.parquet": len(evidence),

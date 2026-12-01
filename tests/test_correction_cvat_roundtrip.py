@@ -281,6 +281,17 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
                 encoding="utf-8"
             )
         )
+        base_snapshot = list(
+            read_records(applied_dir / "base_annotations.parquet", Annotation)
+        )
+        original_annotations = list(
+            read_records(self.annotations_path, Annotation)
+        )
+        self.assertEqual(base_snapshot, original_annotations)
+        self.assertEqual(
+            application_manifest["artifacts"]["base_annotations.parquet"]["records"],
+            len(base_snapshot),
+        )
         expected_edit_ref = {
             "path": str(validated_path.resolve()),
             "sha256": hashlib.sha256(validated_path.read_bytes()).hexdigest(),
