@@ -3,9 +3,14 @@ import json
 import logging
 from pathlib import Path
 
-from .correction_run import export_correction_cvat_request, export_correction_cvat_return_review
+from .correction_run import (
+    apply_correction_cvat_return_review,
+    apply_correction_run,
+    export_correction_cvat_request,
+    export_correction_cvat_return_review,
+    export_correction_run,
+)
 from .cvat_exchange import export_edit_request, import_edited_annotations
-from .correction_run import apply_correction_run, export_correction_run
 from .runner import run_inventory, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
 from .scenes import extract_scene_features, run_scene_grouping
@@ -74,6 +79,14 @@ def main(argv=None):
     )
     for name in ("run", "validated-edit", "output"):
         correction_cvat_return_review.add_argument(
+            f"--{name}", required=True, type=Path
+        )
+    correction_cvat_return_apply = commands.add_parser(
+        "correction-cvat-return-apply",
+        help="Apply explicitly accepted CVAT return reviews",
+    )
+    for name in ("review", "decisions", "output"):
+        correction_cvat_return_apply.add_argument(
             f"--{name}", required=True, type=Path
         )
     for name in ("run", "decisions", "mapping", "output"):
@@ -235,6 +248,12 @@ def main(argv=None):
             result = export_correction_cvat_return_review(
                 args.run,
                 args.validated_edit,
+                args.output,
+            )
+        elif args.command == "correction-cvat-return-apply":
+            result = apply_correction_cvat_return_review(
+                args.review,
+                args.decisions,
                 args.output,
             )
         elif args.command == "cvat-export":

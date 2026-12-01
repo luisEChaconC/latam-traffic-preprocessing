@@ -646,6 +646,13 @@ def export_correction_cvat_return_review(
         "held_cases": held_cases,
         "viewer": viewer,
     }
+    result["reviewable_review_ids"] = sorted(
+        proposal.review_id for proposal in reviewable_proposals
+    )
+    result["artifacts"] = {
+        str(path.relative_to(output_dir)): _file_ref(path)
+        for path in sorted(item for item in output_dir.rglob("*") if item.is_file())
+    }
     write_json(output_dir / "cvat_return_review_manifest.json", result)
 
     return {
@@ -655,3 +662,273 @@ def export_correction_cvat_return_review(
         "held_cases": len(held_cases),
         "viewer": str(output_dir / "viewer" / "index.html") if viewer else None,
     }
+
+
+def apply_correction_cvat_return_review(
+    review_dir: Path,
+    decisions_path: Path,
+    output_dir: Path,
+) -> dict:
+    review_dir = Path(review_dir).resolve(strict=True)
+    manifest_path = review_dir / "cvat_return_review_manifest.json"
+
+    try:
+        review_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid CVAT return review manifest: {exc}") from exc
+
+    if (
+        type(review_manifest) is not dict
+        or review_manifest.get("schema") != "correction-cvat-return-review"
+        or review_manifest.get("schema_version") != 1
+        or review_manifest.get("state") != "review_ready"
+        or type(review_manifest.get("correction_run")) is not str
+        or type(review_manifest.get("artifacts")) is not dict
+        or type(review_manifest.get("reviewable_review_ids")) is not list
+        or type(review_manifest.get("viewer")) is not dict
+    ):
+        raise ValueError("Invalid or non-reviewable CVAT return manifest")
+
+    reviewable_ids = review_manifest["reviewable_review_ids"]
+    if (
+        any(type(review_id) is not str for review_id in reviewable_ids)
+        or len(reviewable_ids) != len(set(reviewable_ids))
+        or not reviewable_ids
+    ):
+        raise ValueError("CVAT return manifest has invalid review IDs")
+
+    for relative_path, reference in review_manifest["artifacts"].items():
+        if (
+            type(relative_path) is not str
+            or type(reference) is not dict
+            or type(reference.get("path")) is not str
+            or type(reference.get("sha256")) is not str
+        ):
+            raise ValueError("Invalid CVAT return review artifact reference")
+
+        artifact_path = (review_dir / relative_path).resolve(strict=True)
+        if not artifact_path.is_relative_to(review_dir):
+            raise ValueError("CVAT return review artifact escapes its directory")
+        if _file_ref(artifact_path) != reference:
+            raise ValueError(f"CVAT return review artifact has changed: {relative_path}")
+
+    run_dir = Path(review_manifest["correction_run"]).resolve(strict=True)
+    run_manifest, input_paths, source_root = _load_verified_run(run_dir)
+
+    edit_reference = review_manifest.get("validated_edit_ref")
+    exchange_reference = review_manifest.get("exchange_manifest_ref")
+    if (
+        type(edit_reference) is not dict
+        or type(exchange_reference) is not dict
+        or type(edit_reference.get("path")) is not str
+        or type(edit_reference.get("sha256")) is not str
+        or type(exchange_reference.get("path")) is not str
+        or type(exchange_reference.get("sha256")) is not str
+    ):
+        raise ValueError("CVAT return manifest is missing pinned input references")
+
+    edit_path = Path(edit_reference["path"]).resolve(strict=True)
+    exchange_path = Path(exchange_reference["path"]).resolve(strict=True)
+    if (
+        _file_ref(edit_path) != edit_reference
+        or _file_ref(exchange_path) != exchange_reference
+    ):
+        raise ValueError("Validated CVAT input has changed")
+
+    try:
+        edit = json.loads(edit_path.read_text(encoding="utf-8"))
+        exchange = json.loads(exchange_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid CVAT return input: {exc}") from exc
+
+    if (
+        type(edit) is not dict
+        or type(exchange) is not dict
+        or edit.get("state") != "pending_acceptance"
+        or edit.get("exchange_manifest_ref") != str(exchange_path)
+        or edit.get("base_annotations_ref") != run_manifest["inputs"]["annotations"]
+        or review_manifest.get("base_annotations_ref")
+        != run_manifest["base_annotations_ref"]
+        or exchange.get("exchange_id") != edit.get("exchange_id")
+        or type(edit.get("cases")) is not list
+        or type(exchange.get("cases")) is not list
+    ):
+        raise ValueError("CVAT return no longer matches the correction base")
+
+    verified_path = import_edited_annotations(
+        edit_path.parent / "return.zip",
+        exchange_path,
+        edit["base_annotations_ref"],
+        edit_path.parent.parent.parent,
+        import_revision=edit["import_revision"],
+    )
+    if verified_path.resolve(strict=True) != edit_path:
+        raise ValueError("Validated CVAT edit does not match its import store")
+
+    decisions_path = Path(decisions_path).resolve(strict=True)
+    output_dir = Path(output_dir)
+    if output_dir.exists() or output_dir.is_symlink():
+        raise FileExistsError(f"Destination already exists: {output_dir}")
+
+    protected = [
+        review_dir,
+        run_dir,
+        source_root,
+        edit_path.parent,
+        exchange_path.parent,
+        decisions_path.parent,
+        *(path.parent for path in input_paths.values()),
+    ]
+    if any(output_dir.resolve().is_relative_to(path) for path in protected):
+        raise ValueError("Applied output must be outside review and input directories")
+
+    original_proposals = list(
+        read_records(run_dir / "correction_proposals.parquet", CorrectionProposal)
+    )
+    original_reviews = list(
+        read_records(run_dir / "correction_reviews.parquet", ReviewItem)
+    )
+    original_evidence = list(
+        read_records(run_dir / "correction_evidence.parquet", CorrectionEvidence)
+    )
+    reviewable_proposals = list(
+        read_records(review_dir / "correction_proposals.parquet", CorrectionProposal)
+    )
+    reviewable_reviews = list(
+        read_records(review_dir / "review_items.parquet", ReviewItem)
+    )
+
+    original_by_review = {row.review_id: row for row in original_proposals}
+    updated_by_review = {row.review_id: row for row in reviewable_proposals}
+    reviewable_reviews_by_id = {row.review_id: row for row in reviewable_reviews}
+
+    if (
+        len(original_by_review) != len(original_proposals)
+        or len(updated_by_review) != len(reviewable_proposals)
+        or len(reviewable_reviews_by_id) != len(reviewable_reviews)
+        or set(updated_by_review) != set(reviewable_ids)
+        or set(reviewable_reviews_by_id) != set(reviewable_ids)
+    ):
+        raise ValueError("CVAT return review contains inconsistent review IDs")
+
+    bundle_path = review_dir / "viewer" / "bundle.json"
+    try:
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid CVAT return review bundle: {exc}") from exc
+
+    bundle_cases = bundle.get("cases") if type(bundle) is dict else None
+    if (
+        type(bundle_cases) is not list
+        or bundle.get("snapshot_id") != review_manifest["viewer"].get("snapshot_id")
+        or len(bundle_cases) != len(reviewable_ids)
+        or any(
+            type(case) is not dict or type(case.get("review_id")) is not str
+            for case in bundle_cases
+        )
+        or {case["review_id"] for case in bundle_cases} != set(reviewable_ids)
+    ):
+        raise ValueError("CVAT return bundle does not match its review manifest")
+
+    edit_cases = {
+        case["review_id"]: case
+        for case in edit["cases"]
+        if type(case) is dict and type(case.get("review_id")) is str
+    }
+    exchange_cases = {
+        case["review_id"]: case
+        for case in exchange["cases"]
+        if type(case) is dict and type(case.get("review_id")) is str
+    }
+    if (
+        len(edit_cases) != len(edit["cases"])
+        or len(exchange_cases) != len(exchange["cases"])
+    ):
+        raise ValueError("CVAT return contains duplicate or invalid review IDs")
+
+    for review_id, updated in updated_by_review.items():
+        original = original_by_review.get(review_id)
+        diff = edit_cases.get(review_id)
+        exchange_case = exchange_cases.get(review_id)
+        if original is None or diff is None or exchange_case is None:
+            raise ValueError(f"CVAT return references unknown review {review_id}")
+
+        added_boxes = diff.get("added_boxes")
+        removed_boxes = diff.get("removed_boxes")
+        unchanged_matches = diff.get("unchanged_matches")
+        current_boxes = exchange_case.get("current_boxes")
+        if (
+            type(added_boxes) is not list
+            or len(added_boxes) != 1
+            or type(added_boxes[0]) is not dict
+            or type(removed_boxes) is not list
+            or type(unchanged_matches) is not list
+            or type(current_boxes) is not list
+        ):
+            raise ValueError(f"CVAT return is not a strict replacement for {review_id}")
+
+        removed_ids = [
+            row.get("annotation_id")
+            for row in removed_boxes
+            if type(row) is dict
+        ]
+        unchanged_ids = [
+            row.get("annotation_id")
+            for row in unchanged_matches
+            if type(row) is dict
+        ]
+        parent_ids = set(original.parent_annotation_ids)
+        current_ids = {
+            row["annotation_id"] for row in current_boxes
+        }
+        added = added_boxes[0]
+
+        if (
+            diff.get("proposal_id") != original.proposal_id
+            or diff.get("image_id") != original.image_id
+            or set(exchange_case.get("parent_annotation_ids", [])) != parent_ids
+            or len(removed_ids) != len(set(removed_ids))
+            or set(removed_ids) != parent_ids
+            or len(unchanged_ids) != len(set(unchanged_ids))
+            or set(unchanged_ids) != current_ids - parent_ids
+            or added.get("target_class") != original.target_class
+            or type(added.get("bbox_xyxy")) is not list
+            or len(added["bbox_xyxy"]) != 4
+            or tuple(added["bbox_xyxy"]) != updated.bbox_xyxy
+        ):
+            raise ValueError(f"CVAT return no longer matches strict review {review_id}")
+
+        expected_updated = replace(
+            original,
+            bbox_xyxy=tuple(added["bbox_xyxy"]),
+            reason=(
+                f"{original.reason} CVAT return validated: all boxes outside "
+                "the proposal parents are unchanged."
+            ),
+        )
+        if updated != expected_updated:
+            raise ValueError(f"Reviewed proposal was changed: {review_id}")
+
+    all_proposals = [
+        updated_by_review.get(proposal.review_id, proposal)
+        for proposal in original_proposals
+    ]
+
+    lineage = {
+        "cvat_return_review_manifest_ref": _file_ref(manifest_path),
+        "validated_edit_ref": edit_reference,
+        "exchange_manifest_ref": exchange_reference,
+    }
+    result = publish_correction_review(
+        bundle_path,
+        decisions_path,
+        list(read_records(input_paths["annotations"], Annotation)),
+        list(read_records(input_paths["images"], ImageRecord)),
+        all_proposals,
+        original_reviews,
+        original_evidence,
+        output_dir,
+        expected_base_annotations_ref=run_manifest["base_annotations_ref"],
+        lineage=lineage,
+    )
+    return {**result, "output": str(output_dir)}

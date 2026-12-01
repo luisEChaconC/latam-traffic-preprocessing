@@ -182,6 +182,7 @@ def publish_correction_review(
     output_dir: Path,
     *,
     expected_base_annotations_ref: str,
+    lineage: dict | None = None,
 ) -> dict:
     bundle_path = Path(bundle_path)
     decisions_path = Path(decisions_path)
@@ -258,23 +259,24 @@ def publish_correction_review(
         for name, count in counts.items()
     }
 
-    write_json(
-        output_dir / "application_manifest.json",
-        {
-            "schema": "correction-application",
-            "schema_version": 1,
-            "revision": revision,
-            "base_annotations_ref": expected_base_annotations_ref,
-            "viewer_snapshot_id": bundle["snapshot_id"],
-            "decisions_sha256": decisions_sha256,
-            "review_complete": not pending_reviews,
-            "counts": {
-                "accepted_changes": len(changes),
-                "pending_reviews": len(pending_reviews),
-            },
-            "artifacts": artifacts,
+    application_manifest = {
+        "schema": "correction-application",
+        "schema_version": 1,
+        "revision": revision,
+        "base_annotations_ref": expected_base_annotations_ref,
+        "viewer_snapshot_id": bundle["snapshot_id"],
+        "decisions_sha256": decisions_sha256,
+        "review_complete": not pending_reviews,
+        "counts": {
+            "accepted_changes": len(changes),
+            "pending_reviews": len(pending_reviews),
         },
-    )
+        "artifacts": artifacts,
+    }
+    if lineage is not None:
+        application_manifest["lineage"] = lineage
+
+    write_json(output_dir / "application_manifest.json", application_manifest)
 
     return {
         "revision": revision,

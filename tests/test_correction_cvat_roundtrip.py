@@ -11,6 +11,7 @@ from PIL import Image
 
 from preprocessing.contracts import Annotation, ImageRecord, MappingAction
 from preprocessing.correction_run import (
+    apply_correction_cvat_return_review,
     export_correction_cvat_request,
     export_correction_run,
     export_correction_cvat_return_review
@@ -19,7 +20,7 @@ from preprocessing.cvat_exchange import (
     export_edit_request,
     import_edited_annotations,
 )
-from preprocessing.storage import write_records
+from preprocessing.storage import read_records, write_records
 
 
 class CorrectionCvatRoundTripTests(unittest.TestCase):
@@ -236,6 +237,94 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
             proposal_box["bbox_xyxy"],
         )
         self.assertFalse(return_bundle["cases"][0]["allow_cvat_edit"])
+
+        return_decisions_dir = self.output_root / "return-decisions"
+        return_decisions_dir.mkdir()
+        return_decisions_path = return_decisions_dir / "decisions.json"
+        return_decisions_path.write_text(
+            json.dumps({
+                "schema": "correction-review-decisions",
+                "schema_version": 1,
+                "base_revision": return_bundle["base_revision"],
+                "viewer_snapshot_id": return_bundle["snapshot_id"],
+                "session_id": return_bundle["session_id"],
+                "decisions": [{
+                    "decision_id": "cvat-return-accept-1",
+                    "review_id": return_bundle["cases"][0]["review_id"],
+                    "base_artifact_ref": self.base_ref,
+                    "outcome": "accept",
+                    "actor": "reviewer",
+                    "payload_ref": None,
+                    "reason": "Accept the validated CVAT box",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        applied_dir = self.output_root / "accepted-cvat-return"
+        applied = apply_correction_cvat_return_review(
+            return_review_dir,
+            return_decisions_path,
+            applied_dir,
+        )
+
+        self.assertEqual(applied["accepted_changes"], 1)
+        self.assertTrue(applied["review_complete"])
+        effective = list(
+            read_records(applied_dir / "effective_annotations.parquet", Annotation)
+        )
+        self.assertEqual(len(effective), 1)
+        self.assertEqual(effective[0].bbox_xyxy, tuple(proposal_box["bbox_xyxy"]))
+
+        application_manifest = json.loads(
+            (applied_dir / "application_manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        expected_edit_ref = {
+            "path": str(validated_path.resolve()),
+            "sha256": hashlib.sha256(validated_path.read_bytes()).hexdigest(),
+        }
+        self.assertEqual(
+            application_manifest["lineage"]["validated_edit_ref"],
+            expected_edit_ref,
+        )
+
+        rejected_decisions_dir = self.output_root / "rejected-return-decisions"
+        rejected_decisions_dir.mkdir()
+        rejected_decisions_path = rejected_decisions_dir / "decisions.json"
+        rejected_decisions_path.write_text(
+            json.dumps({
+                "schema": "correction-review-decisions",
+                "schema_version": 1,
+                "base_revision": return_bundle["base_revision"],
+                "viewer_snapshot_id": return_bundle["snapshot_id"],
+                "session_id": return_bundle["session_id"],
+                "decisions": [{
+                    "decision_id": "cvat-return-reject-1",
+                    "review_id": return_bundle["cases"][0]["review_id"],
+                    "base_artifact_ref": self.base_ref,
+                    "outcome": "reject",
+                    "actor": "reviewer",
+                    "payload_ref": None,
+                    "reason": "Reject the CVAT edit",
+                }],
+            }),
+            encoding="utf-8",
+        )
+        rejected_dir = self.output_root / "rejected-cvat-return"
+        rejected = apply_correction_cvat_return_review(
+            return_review_dir,
+            rejected_decisions_path,
+            rejected_dir,
+        )
+
+        self.assertEqual(rejected["accepted_changes"], 0)
+        self.assertTrue(rejected["review_complete"])
+        self.assertEqual(
+            list(read_records(rejected_dir / "effective_annotations.parquet", Annotation)),
+            list(read_records(self.annotations_path, Annotation)),
+        )
 
 
 if __name__ == "__main__":
