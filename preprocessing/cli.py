@@ -3,6 +3,7 @@ import json
 import logging
 from pathlib import Path
 
+from .correction_run import export_correction_cvat_request
 from .cvat_exchange import export_edit_request, import_edited_annotations
 from .correction_run import apply_correction_run, export_correction_run
 from .runner import run_inventory, run_provisional_pipeline
@@ -63,6 +64,12 @@ def main(argv=None):
         "correction-review-apply",
         help="Apply reviewed decisions and publish a correction revision",
     )
+    correction_cvat_request = commands.add_parser(
+        "correction-cvat-request",
+        help="Create a CVAT edit request from explicit edit decisions",
+    )
+    for name in ("run", "decisions", "mapping", "output"):
+        correction_cvat_request.add_argument(f"--{name}", required=True, type=Path)
     for name in ("run", "decisions", "output"):
         correction_apply.add_argument(f"--{name}", required=True, type=Path)
     extract = commands.add_parser("scene-extract", help="Extract reusable scene embeddings")
@@ -207,6 +214,15 @@ def main(argv=None):
                 args.output,
                 title=args.title,
             )
+        
+        elif args.command == "correction-cvat-request":
+            request_path = export_correction_cvat_request(
+                args.run,
+                args.decisions,
+                args.mapping,
+                args.output,
+            )
+            result = {"request": str(request_path)}
         elif args.command == "cvat-export":
             result = {"exchange_manifest": str(export_edit_request(args.request, args.output))}
         elif args.command == "cvat-import":

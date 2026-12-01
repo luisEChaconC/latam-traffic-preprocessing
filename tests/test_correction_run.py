@@ -10,7 +10,8 @@ from PIL import Image
 from preprocessing.contracts import Annotation, ImageRecord, MappingAction
 from preprocessing.correction_run import apply_correction_run, export_correction_run
 from preprocessing.storage import read_records, write_records
-
+from preprocessing.cvat_exchange import export_edit_request
+from preprocessing.correction_run import export_correction_cvat_request
 
 class CorrectionRunTests(unittest.TestCase):
     def setUp(self):
@@ -179,6 +180,36 @@ class CorrectionRunTests(unittest.TestCase):
                 decisions_path,
                 self.output_root / "should-not-publish",
             )
+    
+    def test_exports_cvat_package_from_edit_decision(self):
+        run_dir, _ = self.export_run()
+        decisions_path = self.write_decisions(run_dir, "edit")
+        mapping_path = (
+            Path(__file__).resolve().parents[1]
+            / "config"
+            / "cvat_target_mapping.json"
+        )
+        request_path = export_correction_cvat_request(
+            run_dir,
+            decisions_path,
+            mapping_path,
+            self.output_root / "cvat-requests" / "edit.json",
+        )
+
+        exchange_path = export_edit_request(
+            request_path,
+            self.output_root / "cvat-packages",
+        )
+        exchange = json.loads(exchange_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(len(exchange["cases"]), 1)
+        self.assertEqual(exchange["cases"][0]["review_id"],
+                        exchange["cases"][0]["review"]["review_id"])
+        self.assertEqual(
+            exchange["mapping"]["target_to_cvat"]["motorcycle"],
+            "motorcycle",
+        )
+        self.assertTrue((exchange_path.parent / "complete.json").is_file())
 
 
 if __name__ == "__main__":
