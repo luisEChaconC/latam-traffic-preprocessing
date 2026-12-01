@@ -199,6 +199,7 @@ def apply_correction_run(
         list(read_records(run_dir / "correction_evidence.parquet", CorrectionEvidence)),
         output_dir,
         expected_base_annotations_ref=manifest["base_annotations_ref"],
+        base_annotations_input_ref=_file_ref(input_paths["annotations"]),
         source_root=source_root,
     )
     
@@ -241,6 +242,15 @@ def restore_correction_application(
         raise ValueError("Application is invalid or has no accepted changes")
 
     source_root = Path(manifest["source_root"]).resolve()
+    base_annotations_input_ref = manifest.get("base_annotations_input_ref")
+    if base_annotations_input_ref is not None and (
+        type(base_annotations_input_ref) is not dict
+        or type(base_annotations_input_ref.get("path")) is not str
+        or not Path(base_annotations_input_ref["path"]).is_absolute()
+        or type(base_annotations_input_ref.get("sha256")) is not str
+    ):
+        raise ValueError("Application has an invalid base annotation input reference")
+
     artifacts = manifest["artifacts"]
     for relative_path, reference in artifacts.items():
         if (
@@ -268,6 +278,16 @@ def restore_correction_application(
     base_annotations = list(read_records(base_path, Annotation))
     if len(base_annotations) != base_reference["records"]:
         raise ValueError("Base annotation snapshot count does not match its manifest")
+    effective_reference = artifacts.get("effective_annotations.parquet")
+    if type(effective_reference) is not dict:
+        raise ValueError("Application has no effective annotation artifact")
+    source_effective_path = (
+        application_dir / "effective_annotations.parquet"
+    ).resolve(strict=True)
+    source_effective_ref = {
+        "path": str(source_effective_path),
+        "sha256": effective_reference["sha256"],
+    }
 
     if output_dir.exists() or output_dir.is_symlink():
         raise FileExistsError(f"Destination already exists: {output_dir}")
@@ -299,6 +319,9 @@ def restore_correction_application(
             "source_application_revision": manifest["revision"],
             "source_application_manifest_ref": _file_ref(manifest_path),
             "base_annotations_ref": manifest["base_annotations_ref"],
+            "base_annotations_input_ref": base_annotations_input_ref,
+            "source_root": str(source_root),
+            "superseded_annotations_ref": source_effective_ref,
             "actor": actor,
             "reason": reason,
             "counts": {"restored_annotations": len(base_annotations)},
@@ -317,6 +340,200 @@ def restore_correction_application(
         "output": str(output_dir),
         "restored_annotations": len(base_annotations),
     }
+
+
+def invalidate_correction_downstream(
+    revision_dir: Path,
+    downstream_paths: list[Path],
+) -> dict:
+    revision_dir = Path(revision_dir).resolve(strict=True)
+    if type(downstream_paths) is not list or not downstream_paths:
+        raise ValueError("At least one downstream artifact path is required")
+
+    application_manifest = revision_dir / "application_manifest.json"
+    restoration_manifest = revision_dir / "restoration_manifest.json"
+    if application_manifest.is_file() == restoration_manifest.is_file():
+        raise ValueError("Revision directory must contain exactly one correction manifest")
+
+    if application_manifest.is_file():
+        revision_manifest_path = application_manifest
+        schema = "correction-application"
+    else:
+        revision_manifest_path = restoration_manifest
+        schema = "correction-restoration"
+
+    try:
+        revision_manifest = json.loads(
+            revision_manifest_path.read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid correction revision manifest: {exc}") from exc
+
+    if (
+        type(revision_manifest) is not dict
+        or revision_manifest.get("schema") != schema
+        or revision_manifest.get("schema_version") != 1
+        or type(revision_manifest.get("revision")) is not str
+        or type(revision_manifest.get("source_root")) is not str
+        or not Path(revision_manifest["source_root"]).is_absolute()
+        or type(revision_manifest.get("artifacts")) is not dict
+    ):
+        raise ValueError("Invalid correction revision manifest")
+
+    if schema == "correction-application":
+        superseded_ref = revision_manifest.get("base_annotations_input_ref")
+    else:
+        superseded_ref = revision_manifest.get("superseded_annotations_ref")
+
+    def normalize_ref(reference, name: str) -> dict:
+        if (
+            type(reference) is not dict
+            or type(reference.get("path")) is not str
+            or not Path(reference["path"]).is_absolute()
+            or type(reference.get("sha256")) is not str
+        ):
+            raise ValueError(f"Invalid {name} reference")
+        return {
+            "path": str(Path(reference["path"]).resolve()),
+            "sha256": reference["sha256"],
+        }
+
+    superseded_ref = normalize_ref(superseded_ref, "superseded annotations")
+    source_root = Path(revision_manifest["source_root"]).resolve()
+    effective_reference = revision_manifest["artifacts"].get(
+        "effective_annotations.parquet"
+    )
+    if (
+        type(effective_reference) is not dict
+        or type(effective_reference.get("sha256")) is not str
+    ):
+        raise ValueError("Correction revision has no pinned effective annotations")
+
+    effective_path = (revision_dir / "effective_annotations.parquet").resolve(
+        strict=True
+    )
+    if not effective_path.is_relative_to(revision_dir):
+        raise ValueError("Effective annotation artifact escapes its revision")
+    effective_ref = {
+        "path": str(effective_path),
+        "sha256": _file_ref(effective_path)["sha256"],
+    }
+    if effective_ref["sha256"] != effective_reference["sha256"]:
+        raise ValueError("Effective annotation artifact has changed")
+
+    def read_document(path: Path) -> dict:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid downstream manifest {path}: {exc}") from exc
+        if type(document) is not dict:
+            raise ValueError(f"Invalid downstream manifest: {path}")
+        return document
+
+    prepared = []
+    seen_manifests = set()
+    for downstream_path in downstream_paths:
+        target = Path(downstream_path).resolve(strict=True)
+        if target.is_dir():
+            candidates = [
+                target / name
+                for name in ("run.json", "selection.json", "export.json")
+                if (target / name).is_file()
+            ]
+            if not candidates:
+                raise ValueError(
+                    f"No supported downstream manifest found in {target}"
+                )
+            manifest_path = candidates[0].resolve(strict=True)
+        else:
+            manifest_path = target
+            if manifest_path.name not in ("run.json", "selection.json", "export.json"):
+                raise ValueError(
+                    "Downstream paths must point to run.json, selection.json, "
+                    "export.json, or a directory containing one"
+                )
+
+        if manifest_path in seen_manifests:
+            raise ValueError(f"Duplicate downstream manifest: {manifest_path}")
+        seen_manifests.add(manifest_path)
+
+        manifest_parent = manifest_path.parent.resolve()
+        if (
+            manifest_parent.is_relative_to(source_root)
+            or manifest_parent.is_relative_to(revision_dir)
+        ):
+            raise ValueError("Downstream manifests must be outside source and correction roots")
+
+        downstream_manifest = read_document(manifest_path)
+        if manifest_path.name == "selection.json":
+            selection_path = manifest_path
+            selection_manifest = downstream_manifest
+        else:
+            selection_reference = normalize_ref(
+                downstream_manifest.get("selection_ref"),
+                "downstream selection",
+            )
+            selection_path = Path(selection_reference["path"]).resolve(strict=True)
+            if _file_ref(selection_path)["sha256"] != selection_reference["sha256"]:
+                raise ValueError(f"Downstream selection has changed: {selection_path}")
+            selection_manifest = read_document(selection_path)
+
+        if (
+            selection_manifest.get("schema_version") != 1
+            or selection_manifest.get("provisional") is not True
+        ):
+            raise ValueError(f"Unsupported downstream selection: {selection_path}")
+
+        mapped_ref = normalize_ref(
+            selection_manifest.get("mapped_annotations_ref"),
+            "mapped annotations",
+        )
+        if mapped_ref != superseded_ref:
+            raise ValueError(
+                f"Downstream artifact does not depend on the superseded annotations: "
+                f"{manifest_path}"
+            )
+
+        marker_tag = hashlib.sha256(
+            revision_manifest["revision"].encode("utf-8")
+        ).hexdigest()[:16]
+        marker_path = manifest_path.with_name(
+            f"{manifest_path.stem}.stale.{marker_tag}.json"
+        )
+        marker = {
+            "schema": "correction-downstream-stale",
+            "schema_version": 1,
+            "state": "stale",
+            "reason": "source_annotation_revision_superseded",
+            "correction_revision": revision_manifest["revision"],
+            "correction_manifest_ref": _file_ref(revision_manifest_path),
+            "superseded_annotations_ref": superseded_ref,
+            "replacement_annotations_ref": effective_ref,
+            "downstream_manifest_ref": _file_ref(manifest_path),
+            "selection_manifest_ref": _file_ref(selection_path),
+        }
+        prepared.append((marker_path, marker, manifest_path))
+
+    results = []
+    for marker_path, marker, manifest_path in prepared:
+        if marker_path.is_symlink():
+            raise ValueError(f"Stale marker path is a symlink: {marker_path}")
+        if marker_path.exists():
+            existing = read_document(marker_path)
+            if existing != marker:
+                raise FileExistsError(
+                    f"A different stale marker already exists: {marker_path}"
+                )
+            state = "already_stale"
+        else:
+            write_json(marker_path, marker)
+            state = "stale"
+        results.append(
+            {"manifest": str(manifest_path), "marker": str(marker_path), "state": state}
+        )
+
+    return {"invalidated": results}
+
 
 def export_correction_cvat_request(
     run_dir: Path,
@@ -1046,6 +1263,7 @@ def apply_correction_cvat_return_review(
         original_evidence,
         output_dir,
         expected_base_annotations_ref=run_manifest["base_annotations_ref"],
+        base_annotations_input_ref=_file_ref(input_paths["annotations"]),
         source_root=source_root,
         lineage=lineage,
     )

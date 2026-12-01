@@ -15,6 +15,7 @@ from preprocessing.correction_run import (
     export_correction_cvat_request,
     export_correction_run,
     export_correction_cvat_return_review,
+    invalidate_correction_downstream,
     restore_correction_application,
 )
 from preprocessing.cvat_exchange import (
@@ -67,7 +68,7 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
                 "2",
                 "person",
                 (35.0, 10.0, 55.0, 50.0),
-                "person",
+                "pedestrian",
                 MappingAction.MAP,
             ),
         ]
@@ -293,6 +294,15 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
             application_manifest["artifacts"]["base_annotations.parquet"]["records"],
             len(base_snapshot),
         )
+        self.assertEqual(
+            application_manifest["base_annotations_input_ref"],
+            {
+                "path": str(self.annotations_path.resolve()),
+                "sha256": hashlib.sha256(
+                    self.annotations_path.read_bytes()
+                ).hexdigest(),
+            },
+        )
         expected_edit_ref = {
             "path": str(validated_path.resolve()),
             "sha256": hashlib.sha256(validated_path.read_bytes()).hexdigest(),
@@ -300,6 +310,102 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
         self.assertEqual(
             application_manifest["lineage"]["validated_edit_ref"],
             expected_edit_ref,
+        )
+
+        def create_downstream(name, annotation_path, annotation_sha, manifest_name):
+            downstream_dir = self.output_root / name
+            downstream_dir.mkdir()
+            selection_path = downstream_dir / "selection.json"
+            selection_path.write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "provisional": True,
+                    "mapped_annotations_ref": {
+                        "path": str(annotation_path.resolve()),
+                        "sha256": annotation_sha,
+                    },
+                }),
+                encoding="utf-8",
+            )
+            if manifest_name == "selection.json":
+                return selection_path
+
+            manifest_path = downstream_dir / manifest_name
+            manifest_path.write_text(
+                json.dumps({
+                    "selection_ref": {
+                        "path": str(selection_path.resolve()),
+                        "sha256": hashlib.sha256(
+                            selection_path.read_bytes()
+                        ).hexdigest(),
+                    },
+                }),
+                encoding="utf-8",
+            )
+            return downstream_dir
+
+        input_annotations_sha = hashlib.sha256(
+            self.annotations_path.read_bytes()
+        ).hexdigest()
+        downstream_run = create_downstream(
+            "downstream-run",
+            self.annotations_path,
+            input_annotations_sha,
+            "run.json",
+        )
+        downstream_selection = create_downstream(
+            "downstream-selection",
+            self.annotations_path,
+            input_annotations_sha,
+            "selection.json",
+        )
+        invalidation = invalidate_correction_downstream(
+            applied_dir,
+            [downstream_run, downstream_selection],
+        )
+        application_marker = Path(invalidation["invalidated"][0]["marker"])
+        self.assertEqual(invalidation["invalidated"][0]["state"], "stale")
+        self.assertEqual(
+            json.loads(application_marker.read_text(encoding="utf-8"))["state"],
+            "stale",
+        )
+        self.assertTrue(Path(invalidation["invalidated"][1]["marker"]).is_file())
+        self.assertEqual(
+            invalidate_correction_downstream(applied_dir, [downstream_run])[
+                "invalidated"
+            ][0]["state"],
+            "already_stale",
+        )
+
+        unrelated_selection = create_downstream(
+            "unrelated-downstream",
+            self.annotations_path,
+            "0" * 64,
+            "selection.json",
+        )
+        with self.assertRaisesRegex(ValueError, "does not depend on"):
+            invalidate_correction_downstream(applied_dir, [unrelated_selection])
+        self.assertFalse(
+            list(unrelated_selection.parent.glob("*.stale.*.json"))
+        )
+
+        protected_root = self.source_root / "raw"
+        protected_root.mkdir()
+        protected_selection = protected_root / "selection.json"
+        protected_selection.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "provisional": True,
+                "mapped_annotations_ref": application_manifest[
+                    "base_annotations_input_ref"
+                ],
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "outside source and correction roots"):
+            invalidate_correction_downstream(applied_dir, [protected_selection])
+        self.assertFalse(
+            list(protected_root.glob("*.stale.*.json"))
         )
 
         restored_dir = self.output_root / "restored-cvat-return"
@@ -332,6 +438,24 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
             restoration_manifest["source_application_revision"],
             application_manifest["revision"],
         )
+        self.assertEqual(
+            restoration_manifest["superseded_annotations_ref"]["path"],
+            str((applied_dir / "effective_annotations.parquet").resolve()),
+        )
+        downstream_export = create_downstream(
+            "downstream-export",
+            applied_dir / "effective_annotations.parquet",
+            application_manifest["artifacts"]["effective_annotations.parquet"][
+                "sha256"
+            ],
+            "export.json",
+        )
+        restore_invalidation = invalidate_correction_downstream(
+            restored_dir,
+            [downstream_export],
+        )
+        restore_marker = Path(restore_invalidation["invalidated"][0]["marker"])
+        self.assertTrue(restore_marker.is_file())
 
         protected_output = self.source_root / "restore-must-not-write-here"
         with self.assertRaisesRegex(ValueError, "outside the application and image roots"):

@@ -182,12 +182,21 @@ def publish_correction_review(
     output_dir: Path,
     *,
     expected_base_annotations_ref: str,
+    base_annotations_input_ref: dict,
     source_root: Path,
     lineage: dict | None = None,
 ) -> dict:
     bundle_path = Path(bundle_path)
     decisions_path = Path(decisions_path)
     output_dir = Path(output_dir)
+
+    if (
+        type(base_annotations_input_ref) is not dict
+        or type(base_annotations_input_ref.get("path")) is not str
+        or not Path(base_annotations_input_ref["path"]).is_absolute()
+        or type(base_annotations_input_ref.get("sha256")) is not str
+    ):
+        raise ValueError("A pinned base annotation input reference is required")
 
     if output_dir.exists() or output_dir.is_symlink():
         raise FileExistsError(f"Destination already exists: {output_dir}")
@@ -271,6 +280,7 @@ def publish_correction_review(
         "schema_version": 1,
         "revision": revision,
         "base_annotations_ref": expected_base_annotations_ref,
+        "base_annotations_input_ref": base_annotations_input_ref,
         "source_root": str(Path(source_root).resolve(strict=True)),
         "viewer_snapshot_id": bundle["snapshot_id"],
         "decisions_sha256": decisions_sha256,

@@ -9,6 +9,7 @@ from .correction_run import (
     export_correction_cvat_request,
     export_correction_cvat_return_review,
     export_correction_run,
+    invalidate_correction_downstream,
     restore_correction_application,
 )
 from .cvat_exchange import export_edit_request, import_edited_annotations
@@ -98,6 +99,18 @@ def main(argv=None):
         correction_restore.add_argument(f"--{name}", required=True, type=Path)
     correction_restore.add_argument("--actor", required=True)
     correction_restore.add_argument("--reason", required=True)
+    correction_invalidate = commands.add_parser(
+        "correction-invalidate-downstream",
+        help="Mark explicitly named downstream artifacts stale after a correction revision",
+    )
+    correction_invalidate.add_argument("--revision", required=True, type=Path)
+    correction_invalidate.add_argument(
+        "--downstream",
+        required=True,
+        action="append",
+        type=Path,
+        help="Downstream output directory or run.json, selection.json, or export.json; repeat as needed",
+    )
     for name in ("run", "decisions", "mapping", "output"):
         correction_cvat_request.add_argument(f"--{name}", required=True, type=Path)
     for name in ("run", "decisions", "output"):
@@ -271,6 +284,11 @@ def main(argv=None):
                 args.output,
                 actor=args.actor,
                 reason=args.reason,
+            )
+        elif args.command == "correction-invalidate-downstream":
+            result = invalidate_correction_downstream(
+                args.revision,
+                args.downstream,
             )
         elif args.command == "cvat-export":
             result = {"exchange_manifest": str(export_edit_request(args.request, args.output))}
