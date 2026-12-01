@@ -9,6 +9,7 @@ from .correction_run import (
     export_correction_cvat_request,
     export_correction_cvat_return_review,
     export_correction_run,
+    restore_correction_application,
 )
 from .cvat_exchange import export_edit_request, import_edited_annotations
 from .runner import run_inventory, run_provisional_pipeline
@@ -89,6 +90,14 @@ def main(argv=None):
         correction_cvat_return_apply.add_argument(
             f"--{name}", required=True, type=Path
         )
+    correction_restore = commands.add_parser(
+        "correction-restore",
+        help="Restore the base annotations of an applied correction",
+    )
+    for name in ("application", "output"):
+        correction_restore.add_argument(f"--{name}", required=True, type=Path)
+    correction_restore.add_argument("--actor", required=True)
+    correction_restore.add_argument("--reason", required=True)
     for name in ("run", "decisions", "mapping", "output"):
         correction_cvat_request.add_argument(f"--{name}", required=True, type=Path)
     for name in ("run", "decisions", "output"):
@@ -255,6 +264,13 @@ def main(argv=None):
                 args.review,
                 args.decisions,
                 args.output,
+            )
+        elif args.command == "correction-restore":
+            result = restore_correction_application(
+                args.application,
+                args.output,
+                actor=args.actor,
+                reason=args.reason,
             )
         elif args.command == "cvat-export":
             result = {"exchange_manifest": str(export_edit_request(args.request, args.output))}

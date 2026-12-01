@@ -14,7 +14,8 @@ from preprocessing.correction_run import (
     apply_correction_cvat_return_review,
     export_correction_cvat_request,
     export_correction_run,
-    export_correction_cvat_return_review
+    export_correction_cvat_return_review,
+    restore_correction_application,
 )
 from preprocessing.cvat_exchange import (
     export_edit_request,
@@ -301,6 +302,47 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
             expected_edit_ref,
         )
 
+        restored_dir = self.output_root / "restored-cvat-return"
+        restored = restore_correction_application(
+            applied_dir,
+            restored_dir,
+            actor="reviewer",
+            reason="Undo the accepted CVAT correction",
+        )
+        self.assertEqual(restored["state"], "restored")
+        restored_annotations = list(
+            read_records(
+                restored_dir / "effective_annotations.parquet",
+                Annotation,
+            )
+        )
+        self.assertEqual(restored_annotations, original_annotations)
+
+        restoration_manifest = json.loads(
+            (restored_dir / "restoration_manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(restoration_manifest["actor"], "reviewer")
+        self.assertEqual(
+            restoration_manifest["reason"],
+            "Undo the accepted CVAT correction",
+        )
+        self.assertEqual(
+            restoration_manifest["source_application_revision"],
+            application_manifest["revision"],
+        )
+
+        protected_output = self.source_root / "restore-must-not-write-here"
+        with self.assertRaisesRegex(ValueError, "outside the application and image roots"):
+            restore_correction_application(
+                applied_dir,
+                protected_output,
+                actor="reviewer",
+                reason="Test source-root protection",
+            )
+        self.assertFalse(protected_output.exists())
+
         rejected_decisions_dir = self.output_root / "rejected-return-decisions"
         rejected_decisions_dir.mkdir()
         rejected_decisions_path = rejected_decisions_dir / "decisions.json"
@@ -336,6 +378,13 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
             list(read_records(rejected_dir / "effective_annotations.parquet", Annotation)),
             list(read_records(self.annotations_path, Annotation)),
         )
+        with self.assertRaisesRegex(ValueError, "no accepted changes"):
+            restore_correction_application(
+                rejected_dir,
+                self.output_root / "restore-rejected-return",
+                actor="reviewer",
+                reason="No accepted correction to restore",
+            )
 
 
 if __name__ == "__main__":

@@ -182,6 +182,7 @@ def publish_correction_review(
     output_dir: Path,
     *,
     expected_base_annotations_ref: str,
+    source_root: Path,
     lineage: dict | None = None,
 ) -> dict:
     bundle_path = Path(bundle_path)
@@ -250,7 +251,6 @@ def publish_correction_review(
     counts = {
         "base_annotations.parquet": len(annotations),
         "effective_annotations.parquet": len(effective),
-        "effective_annotations.parquet": len(effective),
         "correction_proposals.parquet": len(proposals),
         "correction_evidence.parquet": len(evidence),
         "review_items.parquet": len(reviews),
@@ -271,6 +271,7 @@ def publish_correction_review(
         "schema_version": 1,
         "revision": revision,
         "base_annotations_ref": expected_base_annotations_ref,
+        "source_root": str(Path(source_root).resolve(strict=True)),
         "viewer_snapshot_id": bundle["snapshot_id"],
         "decisions_sha256": decisions_sha256,
         "review_complete": not pending_reviews,

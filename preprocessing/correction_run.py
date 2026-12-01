@@ -199,8 +199,125 @@ def apply_correction_run(
         list(read_records(run_dir / "correction_evidence.parquet", CorrectionEvidence)),
         output_dir,
         expected_base_annotations_ref=manifest["base_annotations_ref"],
+        source_root=source_root,
     )
     
+def restore_correction_application(
+    application_dir: Path,
+    output_dir: Path,
+    *,
+    actor: str,
+    reason: str,
+) -> dict:
+    application_dir = Path(application_dir).resolve(strict=True)
+    output_dir = Path(output_dir)
+
+    if type(actor) is not str or not actor.strip():
+        raise ValueError("A restoration actor is required")
+    if type(reason) is not str or not reason.strip():
+        raise ValueError("A restoration reason is required")
+    actor = actor.strip()
+    reason = reason.strip()
+
+    manifest_path = application_dir / "application_manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid application manifest: {exc}") from exc
+
+    if (
+        type(manifest) is not dict
+        or manifest.get("schema") != "correction-application"
+        or manifest.get("schema_version") != 1
+        or type(manifest.get("revision")) is not str
+        or type(manifest.get("base_annotations_ref")) is not str
+        or type(manifest.get("source_root")) is not str
+        or not Path(manifest["source_root"]).is_absolute()
+        or type(manifest.get("counts")) is not dict
+        or type(manifest["counts"].get("accepted_changes")) is not int
+        or manifest["counts"]["accepted_changes"] < 1
+        or type(manifest.get("artifacts")) is not dict
+    ):
+        raise ValueError("Application is invalid or has no accepted changes")
+
+    source_root = Path(manifest["source_root"]).resolve()
+    artifacts = manifest["artifacts"]
+    for relative_path, reference in artifacts.items():
+        if (
+            type(relative_path) is not str
+            or Path(relative_path).is_absolute()
+            or type(reference) is not dict
+            or type(reference.get("sha256")) is not str
+        ):
+            raise ValueError("Invalid application artifact reference")
+
+        artifact_path = (application_dir / relative_path).resolve(strict=True)
+        if not artifact_path.is_relative_to(application_dir):
+            raise ValueError("Application artifact escapes its directory")
+        if _file_ref(artifact_path)["sha256"] != reference["sha256"]:
+            raise ValueError(f"Application artifact has changed: {relative_path}")
+
+    base_reference = artifacts.get("base_annotations.parquet")
+    if (
+        type(base_reference) is not dict
+        or type(base_reference.get("records")) is not int
+    ):
+        raise ValueError("Application has no verified base annotation snapshot")
+
+    base_path = (application_dir / "base_annotations.parquet").resolve(strict=True)
+    base_annotations = list(read_records(base_path, Annotation))
+    if len(base_annotations) != base_reference["records"]:
+        raise ValueError("Base annotation snapshot count does not match its manifest")
+
+    if output_dir.exists() or output_dir.is_symlink():
+        raise FileExistsError(f"Destination already exists: {output_dir}")
+    if (
+        output_dir.resolve().is_relative_to(application_dir)
+        or output_dir.resolve().is_relative_to(source_root)
+    ):
+        raise ValueError("Restored output must be outside the application and image roots")
+
+    output_dir.mkdir(parents=True)
+    restored_path = output_dir / "effective_annotations.parquet"
+    write_records(restored_path, base_annotations, Annotation)
+
+    restored_ref = _file_ref(restored_path)
+    revision = hashlib.sha256(
+        (
+            f"{manifest['revision']}\0{base_reference['sha256']}\0"
+            f"{actor}\0{reason}"
+        ).encode("utf-8")
+    ).hexdigest()
+
+    write_json(
+        output_dir / "restoration_manifest.json",
+        {
+            "schema": "correction-restoration",
+            "schema_version": 1,
+            "state": "restored",
+            "revision": revision,
+            "source_application_revision": manifest["revision"],
+            "source_application_manifest_ref": _file_ref(manifest_path),
+            "base_annotations_ref": manifest["base_annotations_ref"],
+            "actor": actor,
+            "reason": reason,
+            "counts": {"restored_annotations": len(base_annotations)},
+            "artifacts": {
+                "effective_annotations.parquet": {
+                    "sha256": restored_ref["sha256"],
+                    "records": len(base_annotations),
+                }
+            },
+        },
+    )
+
+    return {
+        "state": "restored",
+        "revision": revision,
+        "output": str(output_dir),
+        "restored_annotations": len(base_annotations),
+    }
+
 def export_correction_cvat_request(
     run_dir: Path,
     decisions_path: Path,
@@ -929,6 +1046,7 @@ def apply_correction_cvat_return_review(
         original_evidence,
         output_dir,
         expected_base_annotations_ref=run_manifest["base_annotations_ref"],
+        source_root=source_root,
         lineage=lineage,
     )
     return {**result, "output": str(output_dir)}
