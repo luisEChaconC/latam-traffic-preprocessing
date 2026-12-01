@@ -3,6 +3,9 @@ import json
 from pathlib import Path
 from .utils import stable_id
 
+from dataclasses import replace
+from .cvat_exchange import import_edited_annotations
+
 from .correction_review_application import (
     load_correction_review_decisions,
     publish_correction_review,
@@ -408,3 +411,247 @@ def export_correction_cvat_request(
     request_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(request_path, request)
     return request_path
+
+def export_correction_cvat_return_review(
+    run_dir: Path,
+    validated_edit_path: Path,
+    output_dir: Path,
+) -> dict:
+    run_dir = Path(run_dir).resolve(strict=True)
+    manifest, input_paths, source_root = _load_verified_run(run_dir)
+
+    edit_path = Path(validated_edit_path).resolve(strict=True)
+    try:
+        edit = json.loads(edit_path.read_text(encoding="utf-8"))
+        exchange_path = Path(edit["exchange_manifest_ref"]).resolve(strict=True)
+        exchange = json.loads(exchange_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise ValueError(f"Invalid validated CVAT edit: {exc}") from exc
+
+    if (
+        type(edit) is not dict
+        or edit.get("state") != "pending_acceptance"
+        or edit.get("base_annotations_ref") != manifest["inputs"]["annotations"]
+        or type(exchange) is not dict
+        or exchange.get("exchange_id") != edit.get("exchange_id")
+        or exchange.get("source_root") != str(source_root)
+        or exchange.get("image_manifest_ref") != manifest["inputs"]["images"]
+        or exchange.get("base_annotations_ref") != manifest["inputs"]["annotations"]
+        or type(edit.get("cases")) is not list
+        or type(edit.get("pending_cases")) is not list
+        or type(exchange.get("cases")) is not list
+    ):
+        raise ValueError("CVAT return does not match this correction run")
+
+    verified_path = import_edited_annotations(
+        edit_path.parent / "return.zip",
+        exchange_path,
+        edit["base_annotations_ref"],
+        edit_path.parent.parent.parent,
+        import_revision=edit["import_revision"],
+    )
+    if verified_path.resolve(strict=True) != edit_path:
+        raise ValueError("Validated CVAT edit does not match its import store")
+
+    output_dir = Path(output_dir)
+    if output_dir.exists() or output_dir.is_symlink():
+        raise FileExistsError(f"Destination already exists: {output_dir}")
+
+    protected = [
+        run_dir,
+        source_root,
+        edit_path.parent,
+        exchange_path.parent,
+        *(path.parent for path in input_paths.values()),
+    ]
+    if any(output_dir.resolve().is_relative_to(path) for path in protected):
+        raise ValueError("CVAT return review output must be outside run and input directories")
+
+    images = list(read_records(input_paths["images"], ImageRecord))
+    annotations = list(read_records(input_paths["annotations"], Annotation))
+    proposals = list(
+        read_records(run_dir / "correction_proposals.parquet", CorrectionProposal)
+    )
+    reviews = list(read_records(run_dir / "correction_reviews.parquet", ReviewItem))
+    evidence = list(
+        read_records(run_dir / "correction_evidence.parquet", CorrectionEvidence)
+    )
+
+    proposals_by_review = {row.review_id: row for row in proposals}
+    reviews_by_id = {row.review_id: row for row in reviews}
+    exchange_cases_by_review = {
+        row["review_id"]: row for row in exchange["cases"]
+    }
+
+    if (
+        len(proposals_by_review) != len(proposals)
+        or len(reviews_by_id) != len(reviews)
+        or len(exchange_cases_by_review) != len(exchange["cases"])
+    ):
+        raise ValueError("Correction or exchange data contains duplicate review IDs")
+
+    reviewable_proposals = []
+    reviewable_reviews = []
+    held_cases = []
+    seen_returns = set()
+
+    for diff in edit["cases"]:
+        review_id = diff.get("review_id") if type(diff) is dict else None
+        if type(review_id) is not str or review_id in seen_returns:
+            held_cases.append({
+                "review_id": review_id,
+                "reason": "Missing or duplicate review ID in CVAT return",
+            })
+            continue
+        seen_returns.add(review_id)
+
+        proposal = proposals_by_review.get(review_id)
+        review = reviews_by_id.get(review_id)
+        exchange_case = exchange_cases_by_review.get(review_id)
+
+        if proposal is None or review is None or exchange_case is None:
+            held_cases.append({
+                "review_id": review_id,
+                "reason": "Return does not match a proposal from this run",
+            })
+            continue
+
+        parent_ids = set(proposal.parent_annotation_ids)
+        current_ids = {
+            box["annotation_id"] for box in exchange_case["current_boxes"]
+        }
+        removed_ids = [
+            box.get("annotation_id")
+            for box in diff.get("removed_boxes", [])
+            if type(box) is dict
+        ]
+        unchanged_ids = [
+            row.get("annotation_id")
+            for row in diff.get("unchanged_matches", [])
+            if type(row) is dict
+        ]
+        added_boxes = diff.get("added_boxes")
+        returned_boxes = diff.get("returned_boxes")
+        expected_unchanged_ids = current_ids - parent_ids
+
+        strict_match = (
+            diff.get("image_id") == proposal.image_id
+            and diff.get("proposal_id") == proposal.proposal_id
+            and exchange_case.get("image_id") == proposal.image_id
+            and set(exchange_case.get("parent_annotation_ids", [])) == parent_ids
+            and len(removed_ids) == len(set(removed_ids))
+            and set(removed_ids) == parent_ids
+            and len(unchanged_ids) == len(set(unchanged_ids))
+            and set(unchanged_ids) == expected_unchanged_ids
+            and type(added_boxes) is list
+            and len(added_boxes) == 1
+            and type(returned_boxes) is list
+            and proposal.state == "proposed"
+            and proposal.target_class in ("motorcycle", "bicycle")
+        )
+
+        if strict_match:
+            added = added_boxes[0]
+            unchanged_matches = diff["unchanged_matches"]
+            returned_indexes = [
+                row["returned_index"] for row in unchanged_matches
+            ] + [added.get("returned_index")]
+
+            strict_match = (
+                type(added) is dict
+                and added.get("target_class") == proposal.target_class
+                and type(added.get("bbox_xyxy")) is list
+                and len(added["bbox_xyxy"]) == 4
+                and all(type(index) is int for index in returned_indexes)
+                and len(returned_indexes) == len(set(returned_indexes))
+                and set(returned_indexes) == set(range(len(returned_boxes)))
+            )
+
+        if not strict_match:
+            held_cases.append({
+                "review_id": review_id,
+                "reason": (
+                    "Return must replace exactly the proposal parents with one "
+                    "same-class vehicle box and leave every other box unchanged"
+                ),
+            })
+            continue
+
+        updated = replace(
+            proposal,
+            bbox_xyxy=tuple(added_boxes[0]["bbox_xyxy"]),
+            reason=(
+                f"{proposal.reason} CVAT return validated: all boxes outside "
+                "the proposal parents are unchanged."
+            ),
+        )
+        reviewable_proposals.append(updated)
+        reviewable_reviews.append(review)
+
+    for pending in edit["pending_cases"]:
+        if type(pending) is dict:
+            held_cases.append({
+                "review_id": pending.get("review_id"),
+                "reason": "No image was returned from CVAT",
+            })
+
+    selected_proposal_ids = {
+        proposal.proposal_id for proposal in reviewable_proposals
+    }
+    reviewable_evidence = [
+        row for row in evidence if row.proposal_id in selected_proposal_ids
+    ]
+
+    output_dir.mkdir(parents=True)
+    viewer = None
+
+    if reviewable_proposals:
+        write_records(
+            output_dir / "correction_proposals.parquet",
+            reviewable_proposals,
+            CorrectionProposal,
+        )
+        write_records(
+            output_dir / "review_items.parquet",
+            reviewable_reviews,
+            ReviewItem,
+        )
+        write_records(
+            output_dir / "correction_evidence.parquet",
+            reviewable_evidence,
+            CorrectionEvidence,
+        )
+        viewer = export_correction_review(
+            source_root,
+            images,
+            annotations,
+            reviewable_proposals,
+            reviewable_reviews,
+            reviewable_evidence,
+            output_dir / "viewer",
+            base_annotations_ref=manifest["base_annotations_ref"],
+            title="Revisión del retorno CVAT",
+            allow_cvat_edit=False,
+        )
+
+    result = {
+        "schema": "correction-cvat-return-review",
+        "schema_version": 1,
+        "state": "review_ready" if viewer else "no_reviewable_cases",
+        "correction_run": str(run_dir),
+        "validated_edit_ref": _file_ref(edit_path),
+        "exchange_manifest_ref": _file_ref(exchange_path),
+        "base_annotations_ref": manifest["base_annotations_ref"],
+        "reviewable_cases": len(reviewable_proposals),
+        "held_cases": held_cases,
+        "viewer": viewer,
+    }
+    write_json(output_dir / "cvat_return_review_manifest.json", result)
+
+    return {
+        "state": result["state"],
+        "output": str(output_dir),
+        "reviewable_cases": len(reviewable_proposals),
+        "held_cases": len(held_cases),
+        "viewer": str(output_dir / "viewer" / "index.html") if viewer else None,
+    }

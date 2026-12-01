@@ -3,7 +3,7 @@ import json
 import logging
 from pathlib import Path
 
-from .correction_run import export_correction_cvat_request
+from .correction_run import export_correction_cvat_request, export_correction_cvat_return_review
 from .cvat_exchange import export_edit_request, import_edited_annotations
 from .correction_run import apply_correction_run, export_correction_run
 from .runner import run_inventory, run_provisional_pipeline
@@ -68,6 +68,14 @@ def main(argv=None):
         "correction-cvat-request",
         help="Create a CVAT edit request from explicit edit decisions",
     )
+    correction_cvat_return_review = commands.add_parser(
+        "correction-cvat-return-review",
+        help="Create a local review viewer for a validated CVAT return",
+    )
+    for name in ("run", "validated-edit", "output"):
+        correction_cvat_return_review.add_argument(
+            f"--{name}", required=True, type=Path
+        )
     for name in ("run", "decisions", "mapping", "output"):
         correction_cvat_request.add_argument(f"--{name}", required=True, type=Path)
     for name in ("run", "decisions", "output"):
@@ -223,6 +231,12 @@ def main(argv=None):
                 args.output,
             )
             result = {"request": str(request_path)}
+        elif args.command == "correction-cvat-return-review":
+            result = export_correction_cvat_return_review(
+                args.run,
+                args.validated_edit,
+                args.output,
+            )
         elif args.command == "cvat-export":
             result = {"exchange_manifest": str(export_edit_request(args.request, args.output))}
         elif args.command == "cvat-import":

@@ -53,6 +53,7 @@ def export_correction_review(
     *,
     base_annotations_ref: str,
     title: str = "Revisión de correcciones",
+    allow_cvat_edit: bool = True,
 ) -> dict:
     root = Path(root).resolve(strict=True)
     output = Path(output)
@@ -182,6 +183,7 @@ def export_correction_review(
                 list(proposal.bbox_xyxy) if proposal.bbox_xyxy is not None else None
             ),
             "parents": parents,
+            "allow_cvat_edit": allow_cvat_edit,
             "evidence": [
                 {
                     "vehicle_annotation_id": row.vehicle_annotation_id,

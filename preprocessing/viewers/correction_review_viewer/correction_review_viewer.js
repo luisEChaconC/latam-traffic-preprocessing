@@ -48,7 +48,7 @@
 
       const decision = decisions.get(item.review_id);
       const acceptDisabled = item.state !== "proposed" || !image.preview || !actor;
-      const editDisabled = !image.preview || !actor;
+      const editDisabled = item.allow_cvat_edit === false || !image.preview || !actor;
       const decisionInputId = `reason-${item.review_id}`;
 
       return `<article>
@@ -121,5 +121,3 @@
 
   render();
 })();
-
-acceptDisabled

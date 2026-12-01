@@ -13,6 +13,7 @@ from preprocessing.contracts import Annotation, ImageRecord, MappingAction
 from preprocessing.correction_run import (
     export_correction_cvat_request,
     export_correction_run,
+    export_correction_cvat_return_review
 )
 from preprocessing.cvat_exchange import (
     export_edit_request,
@@ -214,6 +215,27 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
         )
         self.assertTrue((validated_path.parent / "complete.json").is_file())
         self.assertFalse((import_root / "effective_annotations.parquet").exists())
+        return_review_dir = self.output_root / "return-review"
+        review_result = export_correction_cvat_return_review(
+            run_dir,
+            validated_path,
+            return_review_dir,
+        )
+
+        self.assertEqual(review_result["state"], "review_ready")
+        self.assertEqual(review_result["reviewable_cases"], 1)
+        self.assertEqual(review_result["held_cases"], 0)
+
+        return_bundle = json.loads(
+            (return_review_dir / "viewer" / "bundle.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(
+            return_bundle["cases"][0]["bbox_xyxy"],
+            proposal_box["bbox_xyxy"],
+        )
+        self.assertFalse(return_bundle["cases"][0]["allow_cvat_edit"])
 
 
 if __name__ == "__main__":
