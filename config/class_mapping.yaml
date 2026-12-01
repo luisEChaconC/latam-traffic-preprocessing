@@ -106,7 +106,7 @@ datasets:
         action: map
         target_class: truck
 
-  "07_detecting_ motorcyclists_in_pedestrian_areas":
+  07_detecting_motorcyclists_in_pedestrian_areas:
     classes:
       "0":
         original_name: MMNAP
@@ -125,8 +125,8 @@ datasets:
         action: map
         target_class: pedestrian
 
-  08_top_view_vehicle_detection:
-    classes:
+  08_top_view_vehicle_detection__train:
+    classes: &top_view_mapping
       "0":
         original_name: Bus
         action: map
@@ -147,6 +147,12 @@ datasets:
         original_name: Truck
         action: map
         target_class: truck
+
+  08_top_view_vehicle_detection__valid:
+    classes: *top_view_mapping
+
+  08_top_view_vehicle_detection__test:
+    classes: *top_view_mapping
 
   09_medellin_cctv49:
     classes:
@@ -204,8 +210,8 @@ datasets:
         action: map
         target_class: truck
 
-  14_vehicle_detection_image_dataset:
-    classes:
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__train:
+    classes: &vehicle_image_mapping
       "0":
         original_name: Bus
         action: map
@@ -226,3 +232,7 @@ datasets:
         original_name: Truck
         action: map
         target_class: truck
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__valid:
+    classes: *vehicle_image_mapping
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__test:
+    classes: *vehicle_image_mapping
