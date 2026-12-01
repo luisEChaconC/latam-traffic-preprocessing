@@ -236,9 +236,3 @@ datasets:
     classes: *vehicle_image_mapping
   14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__test:
     classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov9__train:
-    classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov9__valid:
-    classes: *vehicle_image_mapping
-  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov9__test:
-    classes: *vehicle_image_mapping
