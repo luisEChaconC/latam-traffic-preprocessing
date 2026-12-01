@@ -154,16 +154,21 @@ def load_rules(
                 )
 
             target_class = rule_data.get("target_class")
-            reason = rule_data.get("reason")
+            if "reason" in rule_data:
+                reason = rule_data["reason"]
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError(
+                        f"Invalid reason for {dataset_id!r}, class {raw_class_key!r}"
+                    )
+            else:
+                reason = (
+                    f"Configured {action.value} for source class {original_name!r}."
+                )
 
             if target_class is not None and not isinstance(target_class, str):
                 raise ValueError(
                     f"target_class must be a string or null for {dataset_id!r}, "
                     f"class {raw_class_key!r}"
-                )
-            if not isinstance(reason, str) or not reason.strip():
-                raise ValueError(
-                    f"Missing reason for {dataset_id!r}, class {raw_class_key!r}"
                 )
             if action == MappingAction.MAP and target_class not in taxonomy_names:
                 raise ValueError(
