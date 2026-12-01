@@ -14,7 +14,7 @@ from ...contracts import (
     ImageRecord,
     ReviewItem,
 )
-from ...utils import source_path
+from ...utils import open_source_file
 
 _ASSETS = Path(__file__).parent
 
@@ -53,6 +53,8 @@ def export_correction_review(
     *,
     base_annotations_ref: str,
     title: str = "Revisión de correcciones",
+    allow_cvat_edit: bool = True,
+    pilot_controls: list[dict[str, str]] | None = None,
 ) -> dict:
     root = Path(root).resolve(strict=True)
     output = Path(output)
@@ -81,6 +83,29 @@ def export_correction_review(
             raise ValueError(f"Review must refer to exactly one image: {review.review_id}")
         image_ids.add(review.image_ids[0])
 
+    normalized_controls = []
+    seen_control_images = set()
+    for control in pilot_controls or []:
+        image_id = control.get("image_id")
+        if (
+            type(image_id) is not str
+            or not image_id.strip()
+            or image_id not in images_by_id
+            or image_id in seen_control_images
+            or type(control.get("outcome")) is not str
+            or not control["outcome"].strip()
+        ):
+            raise ValueError("Pilot controls must reference unique known images and outcomes")
+        seen_control_images.add(image_id)
+        normalized_controls.append({
+            "image_id": image_id,
+            "source_image_id": str(control.get("source_image_id", image_id)),
+            "dataset": str(control.get("dataset", "")),
+            "outcome": control["outcome"],
+            "note": str(control.get("note", "")),
+        })
+        image_ids.add(image_id)
+
     evidence_by_proposal = {}
     for row in evidence:
         if row.proposal_id is not None:
@@ -108,13 +133,13 @@ def export_correction_review(
             ):
                 raise ValueError("Image is unreadable or lacks pinned metadata")
 
-            source = source_path(root, image.image_path)
-            with source.open("rb") as stream:
-                current_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            with open_source_file(root, image.image_path) as stream:
+                image_bytes = stream.read()
+            current_hash = hashlib.sha256(image_bytes).hexdigest()
             if current_hash.lower() != image.image_hash.lower():
                 raise ValueError("Image content differs from the manifest")
 
-            with Image.open(source) as opened:
+            with Image.open(io.BytesIO(image_bytes)) as opened:
                 if opened.size != (image.width, image.height):
                     raise ValueError("Image dimensions differ from the manifest")
                 resized = opened.convert("RGB")
@@ -182,6 +207,7 @@ def export_correction_review(
                 list(proposal.bbox_xyxy) if proposal.bbox_xyxy is not None else None
             ),
             "parents": parents,
+            "allow_cvat_edit": allow_cvat_edit,
             "evidence": [
                 {
                     "vehicle_annotation_id": row.vehicle_annotation_id,
@@ -204,6 +230,7 @@ def export_correction_review(
         "base_revision": base_annotations_ref,
         "images": image_payload,
         "cases": cases,
+        "pilot_controls": normalized_controls,
     }
     snapshot_id = hashlib.sha256(_json_bytes(snapshot)).hexdigest()
     bundle = {

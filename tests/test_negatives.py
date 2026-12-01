@@ -62,7 +62,7 @@ class AssessImagesTests(unittest.TestCase):
             list(decisions),
             base_annotations_ref="annotations-v1",
             taxonomy_ref="taxonomy-v1",
-            target_classes={"car", "person"},
+            target_classes={"car", "pedestrian"},
         )
 
     def test_missing_annotation_file_defaults_to_unknown(self):

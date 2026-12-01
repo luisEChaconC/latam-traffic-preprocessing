@@ -5,6 +5,63 @@ body {
   padding: 0 1rem;
 }
 
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: white;
+  padding: 0.75rem 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+#import-decisions {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+.file-button {
+  border: 1px solid #777;
+  border-radius: 3px;
+  padding: 0.5rem;
+  cursor: pointer;
+}
+
+#page {
+  margin-left: auto;
+}
+
+#status {
+  display: block;
+  min-height: 1.4em;
+  margin-top: 0.4rem;
+  color: #444;
+}
+
+#pilot-controls {
+  border-bottom: 2px solid #bbb;
+  padding: 1rem 0;
+  margin-bottom: 1.5rem;
+}
+
+.pilot-control {
+  background: #f7f7f7;
+}
+
 article {
   border: 1px solid #bbb;
   border-radius: 8px;

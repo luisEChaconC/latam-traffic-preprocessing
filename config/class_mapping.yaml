@@ -79,6 +79,52 @@ datasets:
         action: map
         target_class: bus
 
+  04_utuav_a_yolo:
+    classes:
+      "0":
+        original_name: car
+        action: map
+        target_class: car
+      "1":
+        original_name: motorcycle
+        action: map
+        target_class: motorcycle
+      "2":
+        original_name: truck
+        action: map
+        target_class: truck
+      "3":
+        original_name: bus
+        action: map
+        target_class: bus
+      "4":
+        original_name: person
+        action: map
+        target_class: pedestrian
+
+  08_top_view_vehicle_detection_yolo:
+    classes:
+      "0":
+        original_name: car
+        action: map
+        target_class: car
+      "1":
+        original_name: motorcycle
+        action: map
+        target_class: motorcycle
+      "2":
+        original_name: truck
+        action: map
+        target_class: truck
+      "3":
+        original_name: bus
+        action: map
+        target_class: bus
+      "4":
+        original_name: person
+        action: map
+        target_class: pedestrian
+
   06_vehicle_detection_computer_vision_dataset:
     classes:
       "0":
