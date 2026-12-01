@@ -59,6 +59,8 @@ def load_correction_review_decisions(
         raise ValueError("Invalid correction review bundle")
 
     snapshot_fields = ("title", "base_revision", "images", "cases")
+    if "pilot_controls" in bundle:
+        snapshot_fields += ("pilot_controls",)
     if any(field not in bundle for field in snapshot_fields):
         raise ValueError("Correction review bundle is missing snapshot fields")
 

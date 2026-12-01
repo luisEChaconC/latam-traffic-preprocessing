@@ -555,8 +555,18 @@ class ProposeChangesTests(unittest.TestCase):
             evidence,
             bundle_dir,
             base_annotations_ref="annotations-v1",
+            pilot_controls=[{
+                "image_id": self.image.image_id,
+                "dataset": "Pilot",
+                "outcome": "visible_rider",
+                "note": "",
+            }],
         )
         bundle = json.loads((bundle_dir / "bundle.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(bundle["pilot_controls"]), 1)
+        self.assertIsNotNone(bundle["images"][self.image.image_id]["preview"])
+        viewer_html = (bundle_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Controles informativos del piloto", viewer_html)
         decisions_path = self.root / "decisions.json"
         decisions_path.write_text(
             json.dumps({

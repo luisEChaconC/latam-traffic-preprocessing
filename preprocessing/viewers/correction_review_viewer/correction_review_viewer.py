@@ -54,6 +54,7 @@ def export_correction_review(
     base_annotations_ref: str,
     title: str = "Revisión de correcciones",
     allow_cvat_edit: bool = True,
+    pilot_controls: list[dict[str, str]] | None = None,
 ) -> dict:
     root = Path(root).resolve(strict=True)
     output = Path(output)
@@ -81,6 +82,29 @@ def export_correction_review(
         if len(review.image_ids) != 1:
             raise ValueError(f"Review must refer to exactly one image: {review.review_id}")
         image_ids.add(review.image_ids[0])
+
+    normalized_controls = []
+    seen_control_images = set()
+    for control in pilot_controls or []:
+        image_id = control.get("image_id")
+        if (
+            type(image_id) is not str
+            or not image_id.strip()
+            or image_id not in images_by_id
+            or image_id in seen_control_images
+            or type(control.get("outcome")) is not str
+            or not control["outcome"].strip()
+        ):
+            raise ValueError("Pilot controls must reference unique known images and outcomes")
+        seen_control_images.add(image_id)
+        normalized_controls.append({
+            "image_id": image_id,
+            "source_image_id": str(control.get("source_image_id", image_id)),
+            "dataset": str(control.get("dataset", "")),
+            "outcome": control["outcome"],
+            "note": str(control.get("note", "")),
+        })
+        image_ids.add(image_id)
 
     evidence_by_proposal = {}
     for row in evidence:
@@ -206,6 +230,7 @@ def export_correction_review(
         "base_revision": base_annotations_ref,
         "images": image_payload,
         "cases": cases,
+        "pilot_controls": normalized_controls,
     }
     snapshot_id = hashlib.sha256(_json_bytes(snapshot)).hexdigest()
     bundle = {

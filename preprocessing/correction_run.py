@@ -1,3 +1,4 @@
+import csv
 import hashlib
 import json
 from dataclasses import replace
@@ -154,6 +155,7 @@ def export_correction_archive_run(
     output_dir: Path,
     *,
     title: str = "Revisión de correcciones",
+    pilot_control_decisions_path: Path | None = None,
 ) -> dict:
     root = Path(root).resolve(strict=True)
     with source_file_session(root):
@@ -163,6 +165,13 @@ def export_correction_archive_run(
             mapping_path,
             taxonomy_path,
         )
+        pilot_controls = []
+        if pilot_control_decisions_path is not None:
+            pilot_control_decisions_path = Path(pilot_control_decisions_path)
+            pilot_controls = _resolve_pilot_controls(
+                _read_pilot_controls(pilot_control_decisions_path),
+                loaded.images,
+            )
         base_annotations_ref = str(
             Path(output_dir).resolve() / "inputs" / "annotations.parquet"
         )
@@ -178,11 +187,84 @@ def export_correction_archive_run(
                 "sources": sources_path,
                 "class_mapping": mapping_path,
                 "taxonomy": taxonomy_path,
+                **(
+                    {"pilot_control_decisions": pilot_control_decisions_path}
+                    if pilot_control_decisions_path is not None
+                    else {}
+                ),
             },
             source_archives=loaded.archives,
             preflight=loaded.preflight,
             persist_records=True,
+            pilot_controls=pilot_controls,
         )
+
+
+def _read_pilot_controls(path: Path) -> list[dict[str, str]]:
+    required_fields = {
+        "record_type",
+        "image_id",
+        "dataset",
+        "review_outcome",
+        "reviewer_note",
+    }
+    controls = []
+    seen_images = set()
+
+    with Path(path).open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames is None or not required_fields.issubset(reader.fieldnames):
+            raise ValueError(
+                "Pilot control CSV must include record_type, image_id, dataset, "
+                "review_outcome and reviewer_note columns"
+            )
+        for row in reader:
+            if row.get("record_type") != "image":
+                continue
+            image_id = (row.get("image_id") or "").strip()
+            outcome = (row.get("review_outcome") or "").strip()
+            if not image_id or not outcome:
+                raise ValueError(
+                    f"Pilot control CSV has an incomplete image row at line {reader.line_num}"
+                )
+            if image_id in seen_images:
+                raise ValueError(f"Pilot control CSV repeats image {image_id!r}")
+            seen_images.add(image_id)
+            controls.append({
+                "image_id": image_id,
+                "dataset": (row.get("dataset") or "").strip(),
+                "outcome": outcome,
+                "note": (row.get("reviewer_note") or "").strip(),
+            })
+    return controls
+
+
+def _resolve_pilot_controls(
+    controls: list[dict[str, str]],
+    images: list[ImageRecord],
+) -> list[dict[str, str]]:
+    controls_by_stem = {}
+    for image in images:
+        filename = image.image_path.rsplit("/", 1)[-1]
+        stem = filename.rsplit(".", 1)[0]
+        controls_by_stem.setdefault(stem, []).append(image)
+
+    resolved = []
+    for control in controls:
+        source_image_id = control["image_id"]
+        filename_stem = source_image_id.split(":", 1)[-1]
+        matches = controls_by_stem.get(filename_stem, [])
+        if len(matches) != 1:
+            raise ValueError(
+                f"Pilot control image {source_image_id!r} matches {len(matches)} "
+                "source images; expected exactly one"
+            )
+        resolved.append({
+            **control,
+            "image_id": matches[0].image_id,
+            "source_image_id": source_image_id,
+        })
+    return resolved
 
 
 def _export_correction_records(
@@ -199,6 +281,7 @@ def _export_correction_records(
     source_archives: list[dict] | None = None,
     preflight: dict | None = None,
     persist_records: bool = False,
+    pilot_controls: list[dict[str, str]] | None = None,
 ) -> dict:
     root = Path(root).resolve(strict=True)
     output_dir = Path(output_dir)
@@ -255,6 +338,7 @@ def _export_correction_records(
         output_dir / "viewer",
         base_annotations_ref=base_annotations_ref,
         title=title,
+        pilot_controls=pilot_controls,
     )
 
     artifacts = {

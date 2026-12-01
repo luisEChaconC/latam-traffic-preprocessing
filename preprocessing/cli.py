@@ -79,6 +79,11 @@ def main(argv=None):
         "--title",
         default="Revisión de correcciones",
     )
+    correction_archive_export.add_argument(
+        "--pilot-control-decisions",
+        type=Path,
+        help="Include read-only image controls from the pilot decisions CSV",
+    )
     correction_apply = commands.add_parser(
         "correction-review-apply",
         help="Apply reviewed decisions and publish a correction revision",
@@ -229,6 +234,7 @@ def main(argv=None):
                 args.policy,
                 args.output,
                 title=args.title,
+                pilot_control_decisions_path=args.pilot_control_decisions,
             )
         elif args.command == "correction-review-apply":
             result = apply_correction_run(
