@@ -11,9 +11,9 @@ from .contracts import (
     ReviewDecision,
     ReviewItem,
 )
+from .correction_reporting import build_correction_report
 from .corrections import apply_review_decisions
 from .storage import write_json, write_records
-
 from .viewers.correction_review_viewer.correction_review_viewer import (
     _ASSETS,
     _json_bytes,
@@ -235,6 +235,28 @@ def publish_correction_review(
     pending_reviews = [
         review for review in reviews if review.review_id not in decided_reviews
     ]
+    edited_review_ids = set()
+    if lineage is not None:
+        supplied_edited_ids = lineage.get("edited_review_ids", [])
+        if (
+            type(supplied_edited_ids) is not list
+            or any(type(review_id) is not str for review_id in supplied_edited_ids)
+            or len(supplied_edited_ids) != len(set(supplied_edited_ids))
+        ):
+            raise ValueError("Lineage has invalid edited review IDs")
+        edited_review_ids = set(supplied_edited_ids)
+    correction_report = build_correction_report(
+        revision,
+        annotations,
+        effective,
+        images,
+        proposals,
+        evidence,
+        reviews,
+        decisions,
+        changes,
+        edited_review_ids=edited_review_ids,
+    )
 
     output_dir.mkdir(parents=True)
     write_records(
@@ -256,6 +278,7 @@ def publish_correction_review(
             "changes": [_change_json(change) for change in changes],
         },
     )
+    write_json(output_dir / "correction_report.json", correction_report)
 
     counts = {
         "base_annotations.parquet": len(annotations),
@@ -266,6 +289,10 @@ def publish_correction_review(
         "pending_reviews.parquet": len(pending_reviews),
         "review_decisions.parquet": len(decisions),
         "annotation_changes.json": len(changes),
+        "correction_report.json": sum(
+            len(dataset["by_target_class"])
+            for dataset in correction_report["by_dataset"]
+        ),
     }
     artifacts = {
         name: {
@@ -301,4 +328,5 @@ def publish_correction_review(
         "review_complete": not pending_reviews,
         "accepted_changes": len(changes),
         "pending_reviews": len(pending_reviews),
+        "report": str(output_dir / "correction_report.json"),
     }

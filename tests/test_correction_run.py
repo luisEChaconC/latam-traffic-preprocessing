@@ -2,6 +2,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -152,6 +153,18 @@ class CorrectionRunTests(unittest.TestCase):
         )
         self.assertEqual(len(effective), 1)
         self.assertTrue((output_dir / "application_manifest.json").is_file())
+        report = json.loads(
+            (output_dir / "correction_report.json").read_text(encoding="utf-8")
+        )
+        motorcycle = next(
+            row
+            for row in report["by_dataset"][0]["by_target_class"]
+            if row["target_class"] == "motorcycle"
+        )
+        self.assertTrue(report["review_complete"])
+        self.assertEqual(motorcycle["accepted_changes"], 1)
+        self.assertEqual(motorcycle["edited_changes"], 0)
+        self.assertEqual(motorcycle["replacement_instances"], 1)
 
     def test_edit_decision_keeps_review_pending(self):
         run_dir, _ = self.export_run()
@@ -167,6 +180,69 @@ class CorrectionRunTests(unittest.TestCase):
             read_records(output_dir / "effective_annotations.parquet", Annotation)
         )
         self.assertEqual(effective, self.annotations)
+        report = json.loads(
+            (output_dir / "correction_report.json").read_text(encoding="utf-8")
+        )
+        motorcycle = next(
+            row
+            for row in report["by_dataset"][0]["by_target_class"]
+            if row["target_class"] == "motorcycle"
+        )
+        self.assertFalse(report["review_complete"])
+        self.assertEqual(motorcycle["cvat_edit_pending"], 1)
+        self.assertEqual(motorcycle["pending_cases"], 1)
+
+    def test_deferred_review_is_reported_as_deferred_and_pending(self):
+        run_dir, _ = self.export_run()
+        decisions_path = self.write_decisions(run_dir, "defer")
+        output_dir = self.output_root / "deferred"
+
+        apply_correction_run(run_dir, decisions_path, output_dir)
+
+        report = json.loads(
+            (output_dir / "correction_report.json").read_text(encoding="utf-8")
+        )
+        motorcycle = next(
+            row
+            for row in report["by_dataset"][0]["by_target_class"]
+            if row["target_class"] == "motorcycle"
+        )
+        self.assertEqual(motorcycle["deferred_changes"], 1)
+        self.assertEqual(motorcycle["pending_cases"], 1)
+        self.assertFalse(report["review_complete"])
+
+    def test_report_counts_invalid_boxes_and_unresolved_cases(self):
+        invalid_annotations_path = self.output_root / "invalid-annotations.parquet"
+        invalid_annotations = [
+            replace(self.annotations[0], bbox_xyxy=(-1.0, 30.0, 80.0, 90.0)),
+            self.annotations[1],
+        ]
+        write_records(invalid_annotations_path, invalid_annotations, Annotation)
+        run_dir = self.output_root / "invalid-run"
+        export_correction_run(
+            self.root,
+            self.images_path,
+            invalid_annotations_path,
+            self.policy_path,
+            run_dir,
+            base_annotations_ref=str(invalid_annotations_path.resolve()),
+        )
+        decisions_path = self.write_decisions(run_dir, None)
+        output_dir = self.output_root / "invalid-application"
+
+        apply_correction_run(run_dir, decisions_path, output_dir)
+
+        report = json.loads(
+            (output_dir / "correction_report.json").read_text(encoding="utf-8")
+        )
+        motorcycle = next(
+            row
+            for row in report["by_dataset"][0]["by_target_class"]
+            if row["target_class"] == "motorcycle"
+        )
+        self.assertEqual(motorcycle["invalid_boxes"], 1)
+        self.assertEqual(motorcycle["unresolved_cases"], 1)
+        self.assertEqual(motorcycle["pending_cases"], 1)
 
     def test_rejects_a_modified_proposal_artifact(self):
         run_dir, _ = self.export_run()

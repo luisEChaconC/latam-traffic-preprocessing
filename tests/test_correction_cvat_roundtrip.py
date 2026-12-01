@@ -277,6 +277,18 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
         )
         self.assertEqual(len(effective), 1)
         self.assertEqual(effective[0].bbox_xyxy, tuple(proposal_box["bbox_xyxy"]))
+        correction_report = json.loads(
+            (applied_dir / "correction_report.json").read_text(encoding="utf-8")
+        )
+        report_classes = {
+            row["target_class"]: row
+            for row in correction_report["by_dataset"][0]["by_target_class"]
+        }
+        self.assertEqual(report_classes["motorcycle"]["edited_changes"], 1)
+        self.assertEqual(report_classes["motorcycle"]["accepted_changes"], 0)
+        self.assertEqual(report_classes["motorcycle"]["candidate_pairs"], 1)
+        self.assertEqual(report_classes["motorcycle"]["replacement_instances"], 1)
+        self.assertEqual(report_classes["pedestrian"]["final_annotations"], 0)
 
         application_manifest = json.loads(
             (applied_dir / "application_manifest.json").read_text(
@@ -302,6 +314,14 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
                     self.annotations_path.read_bytes()
                 ).hexdigest(),
             },
+        )
+        self.assertEqual(
+            application_manifest["artifacts"]["correction_report.json"][
+                "sha256"
+            ],
+            hashlib.sha256(
+                (applied_dir / "correction_report.json").read_bytes()
+            ).hexdigest(),
         )
         expected_edit_ref = {
             "path": str(validated_path.resolve()),
@@ -442,6 +462,26 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
             restoration_manifest["superseded_annotations_ref"]["path"],
             str((applied_dir / "effective_annotations.parquet").resolve()),
         )
+        restoration_report = json.loads(
+            (restored_dir / "correction_report.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        restoration_classes = {
+            row["target_class"]: row
+            for row in restoration_report["by_dataset"][0]["by_target_class"]
+        }
+        self.assertEqual(restoration_report["state"], "restored")
+        self.assertEqual(
+            restoration_classes["motorcycle"]["restored_corrections"], 1
+        )
+        self.assertEqual(
+            restoration_classes["motorcycle"]["final_annotations"], 1
+        )
+        self.assertEqual(
+            restoration_classes["pedestrian"]["final_annotations"], 1
+        )
+        self.assertEqual(restoration_manifest["counts"]["restored_corrections"], 1)
         downstream_export = create_downstream(
             "downstream-export",
             applied_dir / "effective_annotations.parquet",
@@ -498,6 +538,16 @@ class CorrectionCvatRoundTripTests(unittest.TestCase):
 
         self.assertEqual(rejected["accepted_changes"], 0)
         self.assertTrue(rejected["review_complete"])
+        rejected_report = json.loads(
+            (rejected_dir / "correction_report.json").read_text(encoding="utf-8")
+        )
+        rejected_motorcycle = next(
+            row
+            for row in rejected_report["by_dataset"][0]["by_target_class"]
+            if row["target_class"] == "motorcycle"
+        )
+        self.assertTrue(rejected_report["review_complete"])
+        self.assertEqual(rejected_motorcycle["rejected_changes"], 1)
         self.assertEqual(
             list(read_records(rejected_dir / "effective_annotations.parquet", Annotation)),
             list(read_records(self.annotations_path, Annotation)),

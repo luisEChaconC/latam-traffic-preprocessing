@@ -6,6 +6,7 @@ from .utils import stable_id
 from dataclasses import replace
 from .cvat_exchange import import_edited_annotations
 
+from .correction_reporting import build_restoration_report
 from .correction_review_application import (
     load_correction_review_decisions,
     publish_correction_review,
@@ -288,6 +289,19 @@ def restore_correction_application(
         "path": str(source_effective_path),
         "sha256": effective_reference["sha256"],
     }
+    correction_report_path = application_dir / "correction_report.json"
+    correction_report_reference = artifacts.get("correction_report.json")
+    if correction_report_reference is None:
+        if correction_report_path.exists():
+            raise ValueError("Application correction report is not pinned in its manifest")
+        source_correction_report = None
+    else:
+        try:
+            source_correction_report = json.loads(
+                correction_report_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid application correction report: {exc}") from exc
 
     if output_dir.exists() or output_dir.is_symlink():
         raise FileExistsError(f"Destination already exists: {output_dir}")
@@ -308,6 +322,21 @@ def restore_correction_application(
             f"{actor}\0{reason}"
         ).encode("utf-8")
     ).hexdigest()
+    restoration_report = build_restoration_report(
+        source_correction_report,
+        revision,
+        manifest["revision"],
+    )
+    write_json(output_dir / "correction_report.json", restoration_report)
+    report_ref = _file_ref(output_dir / "correction_report.json")
+    report_records = sum(
+        len(dataset["by_target_class"])
+        for dataset in restoration_report["by_dataset"]
+    )
+    restored_corrections = restoration_report.get("restored_corrections")
+    restoration_counts = {"restored_annotations": len(base_annotations)}
+    if restored_corrections is not None:
+        restoration_counts["restored_corrections"] = restored_corrections
 
     write_json(
         output_dir / "restoration_manifest.json",
@@ -324,12 +353,16 @@ def restore_correction_application(
             "superseded_annotations_ref": source_effective_ref,
             "actor": actor,
             "reason": reason,
-            "counts": {"restored_annotations": len(base_annotations)},
+            "counts": restoration_counts,
             "artifacts": {
                 "effective_annotations.parquet": {
                     "sha256": restored_ref["sha256"],
                     "records": len(base_annotations),
-                }
+                },
+                "correction_report.json": {
+                    "sha256": report_ref["sha256"],
+                    "records": report_records,
+                },
             },
         },
     )
@@ -339,6 +372,7 @@ def restore_correction_application(
         "revision": revision,
         "output": str(output_dir),
         "restored_annotations": len(base_annotations),
+        "restored_corrections": restored_corrections,
     }
 
 
@@ -1252,6 +1286,7 @@ def apply_correction_cvat_return_review(
         "cvat_return_review_manifest_ref": _file_ref(manifest_path),
         "validated_edit_ref": edit_reference,
         "exchange_manifest_ref": exchange_reference,
+        "edited_review_ids": sorted(reviewable_ids),
     }
     result = publish_correction_review(
         bundle_path,
