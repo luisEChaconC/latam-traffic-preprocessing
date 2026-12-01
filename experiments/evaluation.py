@@ -24,6 +24,17 @@ def _json_value(value):
     return json.loads(json.dumps(value, allow_nan=False, sort_keys=True))
 
 
+def _measurement_context(export):
+    benchmark = export.metadata.get("benchmark_repartition")
+    if benchmark is None:
+        return None
+    return {
+        "purpose": "throughput_only",
+        "quality_metrics_valid": False,
+        "repartition": benchmark,
+    }
+
+
 def _write(path, value):
     with Path(path).open("x", encoding="utf-8") as stream:
         json.dump(value, stream, allow_nan=False, sort_keys=True, indent=2)
@@ -40,6 +51,9 @@ def read_capture(path, export, config, split):
         "target_classes": export.classes,
         "configuration": asdict(config),
     }
+    measurement = _measurement_context(export)
+    if measurement is not None:
+        expected["measurement"] = measurement
 
     for key, value in expected.items():
         if payload.get(key) != _json_value(value):
@@ -85,8 +99,8 @@ def read_capture(path, export, config, split):
 
 def _freeze(config, export, capture, predictions, capture_path):
     metrics = DetectionMetrics(export, config, predictions, "val")
-
-    return {
+    measurement = _measurement_context(export)
+    protocol = {
         "schema_version": 1,
         "provisional": True,
         "configuration": asdict(config),
@@ -108,6 +122,9 @@ def _freeze(config, export, capture, predictions, capture_path):
             "Source annotations and checkpoint provenance require operational review.",
         ],
     }
+    if measurement is not None:
+        protocol["measurement"] = measurement
+    return protocol
 
 
 def _evaluate(config, export, predictions, split, thresholds):
@@ -154,6 +171,9 @@ def _evaluate(config, export, predictions, split, thresholds):
         "unsupported_prediction_ids": metrics.unsupported_prediction_ids,
         "unavailable_threshold_class_ids": sorted(set(export.classes) - thresholds.keys()),
     }
+    measurement = _measurement_context(export)
+    if measurement is not None:
+        summary["measurement"] = measurement
     matches = summary["operating_point"].pop("matches")
 
     curves = {key: [asdict(point) for point in points] for key, points in metrics.curves().items()}
@@ -165,6 +185,9 @@ def _results(config, export, root, protocol):
     thresholds = {int(key): value for key, value in protocol["thresholds"].items()}
     outputs = {}
     errors = []
+    measurement = _measurement_context(export)
+    if measurement is not None:
+        outputs["measurement.json"] = measurement
 
     for split in ("val", "test"):
         capture, predictions = read_capture(
@@ -181,8 +204,15 @@ def _results(config, export, root, protocol):
         )
         outputs[f"{split}/metrics.json"] = summary
         outputs[f"{split}/matches.json"] = matches
-        outputs[f"{split}/curves.json"] = curves
-        errors.extend(split_errors)
+        outputs[f"{split}/curves.json"] = (
+            {"measurement": measurement, "curves": curves}
+            if measurement is not None
+            else curves
+        )
+        errors.extend(
+            {**error, "measurement": measurement} if measurement is not None else error
+            for error in split_errors
+        )
 
     outputs["errors.json"] = errors
 
@@ -202,13 +232,15 @@ def _verify_outputs(root, config, export):
             raise ValueError(f"Saved evaluation disagrees with recomputation: {name}")
 
     names = ["configuration.json", "provenance.json", "frozen_protocol.json", "errors.json"]
+    if _measurement_context(export) is not None:
+        names.append("measurement.json")
     names += [
         f"{split}/{name}.json"
         for split in ("val", "test")
         for name in ("predictions", "metrics", "matches", "curves")
     ]
 
-    return {
+    verification = {
         "schema_version": 1,
         "provisional": True,
         "verified": True,
@@ -221,6 +253,10 @@ def _verify_outputs(root, config, export):
         ],
         "artifacts": {name: digest(root / name) for name in names},
     }
+    measurement = _measurement_context(export)
+    if measurement is not None:
+        verification["measurement"] = measurement
+    return verification
 
 
 def verify_run(directory):
@@ -247,6 +283,9 @@ def verify_run(directory):
         "status": "completed",
         "verification_sha256": digest(root / "verification.json"),
     }
+    measurement = _measurement_context(export)
+    if measurement is not None:
+        expected["measurement"] = measurement
 
     if read_json(root / "complete.json") != expected:
         raise ValueError("Completion marker disagrees with verified run")
@@ -256,23 +295,41 @@ def verify_run(directory):
 
 def code_identity():
     root = Path(__file__).resolve().parent.parent
-    if not (root / ".git").exists():
-        raise ValueError("Supply --code-ref when running outside a source checkout")
+    if (root / ".git").exists():
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        changes = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=root)
+        untracked = subprocess.check_output(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root, text=True
+        ).split("\0")
+        identity = hashlib.sha256(changes)
 
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    changes = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=root)
-    untracked = subprocess.check_output(
-        ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root, text=True
-    ).split("\0")
-    identity = hashlib.sha256(changes)
+        for name in sorted(untracked):
+            path = root / name
+            if path.suffix in {".py", ".sh"} or name == "pyproject.toml":
+                identity.update(name.encode())
+                identity.update(path.read_bytes())
 
-    for name in sorted(untracked):
-        path = root / name
-        if path.suffix == ".py" or name == "pyproject.toml":
-            identity.update(name.encode())
+        return f"{commit}:dirty:{identity.hexdigest()}" if changes or any(untracked) else commit
+
+    files = sorted((root / "experiments").rglob("*.py"))
+    files.extend(sorted((root / "preprocessing").rglob("*.py")))
+    files.extend(
+        (
+            root / "pyproject.toml",
+            root / "scripts/run_baseline_ucr.sh",
+            root / "scripts/ucr_pilot_remote.sh",
+        )
+    )
+    identity = hashlib.sha256()
+
+    for path in sorted(files):
+        if path.is_file():
+            identity.update(path.relative_to(root).as_posix().encode())
+            identity.update(b"\0")
             identity.update(path.read_bytes())
+            identity.update(b"\0")
 
-    return f"{commit}:dirty:{identity.hexdigest()}" if changes or any(untracked) else commit
+    return f"sha256:{identity.hexdigest()}"
 
 
 def run_baseline(config, directory, *, device, code_ref=None):
@@ -281,8 +338,17 @@ def run_baseline(config, directory, *, device, code_ref=None):
         config,
         root.name,
         code_identity() if code_ref is None else code_ref,
-        {"python": platform.python_version(), "platform": platform.platform()},
+        {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+        },
     )
+    measurement = _measurement_context(export)
+    if measurement is not None:
+        record = replace(
+            record,
+            environment={**record.environment, "benchmark_purpose": measurement["purpose"]},
+        )
     record = replace(record, status="running", started_at_utc=datetime.now(UTC).isoformat())
     root.mkdir(parents=False, exist_ok=False)
 
@@ -308,16 +374,16 @@ def run_baseline(config, directory, *, device, code_ref=None):
         (root / "provenance.json").unlink()
         _write(root / "provenance.json", asdict(record))
         _write(root / "verification.json", _verify_outputs(root, config, export))
-        _write_capture(
-            root / "complete.json",
-            {
-                "schema_version": 1,
-                "provisional": True,
-                "run_id": record.run_id,
-                "status": "completed",
-                "verification_sha256": digest(root / "verification.json"),
-            },
-        )
+        complete = {
+            "schema_version": 1,
+            "provisional": True,
+            "run_id": record.run_id,
+            "status": "completed",
+            "verification_sha256": digest(root / "verification.json"),
+        }
+        if measurement is not None:
+            complete["measurement"] = measurement
+        _write_capture(root / "complete.json", complete)
     except BaseException:
         with suppress(OSError):
             (root / "complete.json").unlink(missing_ok=True)

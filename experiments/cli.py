@@ -1,5 +1,7 @@
 import argparse
 import json
+import os
+import traceback
 from subprocess import CalledProcessError
 
 from .evaluation import run_baseline, verify_run
@@ -50,6 +52,8 @@ def main(argv=None):
             else:
                 print(run_baseline(config, args.output, device=args.device, code_ref=args.code_ref))
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, CalledProcessError) as error:
+        if os.environ.get("LATAM_EXPERIMENT_TRACEBACK") == "1":
+            traceback.print_exc()
         parser.exit(1, f"{error}\n")
 
 

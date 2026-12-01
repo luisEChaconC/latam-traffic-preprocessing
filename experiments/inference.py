@@ -211,6 +211,11 @@ def capture_predictions(config, split, output_path, *, device):
 
     _validate_model(model, config.checkpoint_classes)
 
+    if device != "cpu":
+        requested_device = torch.device(f"cuda:{cuda_index}")
+        torch.cuda.get_device_name(requested_device)
+        torch.cuda.reset_peak_memory_stats(requested_device)
+
     images = []
     all_predictions = []
 
@@ -239,6 +244,22 @@ def capture_predictions(config, split, output_path, *, device):
     runtime_device = model.predictor.device
     if runtime_device.type not in ("cpu", "cuda"):
         raise ValueError("Prediction capture requires a CPU or CUDA device")
+
+    resource_usage = {
+        "cuda_peak_memory_allocated_bytes": None,
+        "cuda_peak_memory_reserved_bytes": None,
+    }
+    device_uuid = None
+
+    if runtime_device.type == "cuda":
+        torch.cuda.synchronize(runtime_device)
+        resource_usage = {
+            "cuda_peak_memory_allocated_bytes": torch.cuda.max_memory_allocated(runtime_device),
+            "cuda_peak_memory_reserved_bytes": torch.cuda.max_memory_reserved(runtime_device),
+        }
+        device_properties = torch.cuda.get_device_properties(runtime_device)
+        device_uuid = getattr(device_properties, "uuid", None)
+        device_uuid = str(device_uuid) if device_uuid is not None else None
 
     payload = {
         "schema_version": 1,
@@ -283,8 +304,22 @@ def capture_predictions(config, split, output_path, *, device):
                 if runtime_device.type == "cuda"
                 else None
             ),
+            "device_uuid": device_uuid,
+            "device_memory_bytes": (
+                torch.cuda.get_device_properties(runtime_device).total_memory
+                if runtime_device.type == "cuda"
+                else None
+            ),
         },
+        "resource_usage": resource_usage,
         "images": images,
     }
+    benchmark = export.metadata.get("benchmark_repartition")
+    if benchmark is not None:
+        payload["measurement"] = {
+            "purpose": "throughput_only",
+            "quality_metrics_valid": False,
+            "repartition": benchmark,
+        }
 
     _write_capture(output_path, payload)
