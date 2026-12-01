@@ -1,0 +1,8 @@
+version: 1
+datasets:
+  - dataset_id: 04_utuav_a_yolo
+    archive: 04_utuav_a_yolo.zip
+    archive_root: 04_utuav_a_yolo
+  - dataset_id: 08_top_view_vehicle_detection_yolo
+    archive: 08_top_view_vehicle_detection_yolo.zip
+    archive_root: 08_top_view_vehicle_detection_yolo

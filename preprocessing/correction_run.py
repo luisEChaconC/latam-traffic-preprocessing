@@ -1,16 +1,7 @@
 import hashlib
 import json
-from pathlib import Path
-from .utils import stable_id
-
 from dataclasses import replace
-from .cvat_exchange import import_edited_annotations
-
-from .correction_reporting import build_restoration_report
-from .correction_review_application import (
-    load_correction_review_decisions,
-    publish_correction_review,
-)
+from pathlib import Path
 
 from .contracts import (
     Annotation,
@@ -21,8 +12,18 @@ from .contracts import (
     MappingAction,
     ReviewItem,
 )
+from .correction_archives import (
+    load_correction_archive_records,
+)
+from .correction_reporting import build_restoration_report
+from .correction_review_application import (
+    load_correction_review_decisions,
+    publish_correction_review,
+)
 from .corrections import load_correction_policy, propose_changes
+from .cvat_exchange import import_edited_annotations
 from .storage import read_records, write_json, write_records
+from .utils import source_file_session, stable_id
 from .viewers.correction_review_viewer import export_correction_review
 
 
@@ -56,8 +57,19 @@ def _load_verified_run(run_dir: Path) -> tuple[dict, dict[str, Path], Path]:
 
     source_root = Path(manifest["source_root"]).resolve(strict=True)
     input_paths = {}
+    required_inputs = {"images", "annotations", "policy"}
 
-    for name in ("images", "annotations", "policy"):
+    if not required_inputs <= manifest["inputs"].keys() or set(manifest["inputs"]) - {
+        "images",
+        "annotations",
+        "policy",
+        "sources",
+        "class_mapping",
+        "taxonomy",
+    }:
+        raise ValueError("Invalid correction input references")
+
+    for name, reference in manifest["inputs"].items():
         reference = manifest["inputs"].get(name)
         if (
             type(reference) is not dict
@@ -70,6 +82,27 @@ def _load_verified_run(run_dir: Path) -> tuple[dict, dict[str, Path], Path]:
         if _file_ref(input_path)["sha256"] != reference["sha256"]:
             raise ValueError(f"Pinned {name} input has changed")
         input_paths[name] = input_path
+
+    source_archives = manifest.get("source_archives", [])
+    if type(source_archives) is not list:
+        raise ValueError("Invalid pinned correction archive references")
+    for reference in source_archives:
+        if (
+            type(reference) is not dict
+            or set(reference) != {"path", "sha256", "size_bytes"}
+            or type(reference.get("path")) is not str
+            or type(reference.get("sha256")) is not str
+            or type(reference.get("size_bytes")) is not int
+        ):
+            raise ValueError("Invalid pinned correction archive reference")
+        archive_path = Path(reference["path"]).resolve(strict=True)
+        if (
+            not archive_path.is_file()
+            or not archive_path.is_relative_to(source_root)
+            or archive_path.stat().st_size != reference["size_bytes"]
+            or _file_ref(archive_path)["sha256"] != reference["sha256"]
+        ):
+            raise ValueError(f"Pinned correction archive has changed: {archive_path}")
 
     for relative_path, reference in manifest["artifacts"].items():
         if (
@@ -98,17 +131,83 @@ def export_correction_run(
     title: str = "Revisión de correcciones",
 ) -> dict:
     root = Path(root).resolve(strict=True)
-    output_dir = Path(output_dir)
+    images = list(read_records(images_path, ImageRecord))
+    annotations = list(read_records(annotations_path, Annotation))
+    return _export_correction_records(
+        root,
+        images,
+        annotations,
+        policy_path,
+        output_dir,
+        base_annotations_ref=base_annotations_ref,
+        title=title,
+        input_paths={"images": images_path, "annotations": annotations_path},
+    )
 
+
+def export_correction_archive_run(
+    root: Path,
+    sources_path: Path,
+    mapping_path: Path,
+    taxonomy_path: Path,
+    policy_path: Path,
+    output_dir: Path,
+    *,
+    title: str = "Revisión de correcciones",
+) -> dict:
+    root = Path(root).resolve(strict=True)
+    with source_file_session(root):
+        loaded = load_correction_archive_records(
+            root,
+            sources_path,
+            mapping_path,
+            taxonomy_path,
+        )
+        base_annotations_ref = str(
+            Path(output_dir).resolve() / "inputs" / "annotations.parquet"
+        )
+        return _export_correction_records(
+            root,
+            loaded.images,
+            loaded.annotations,
+            policy_path,
+            output_dir,
+            base_annotations_ref=base_annotations_ref,
+            title=title,
+            extra_input_paths={
+                "sources": sources_path,
+                "class_mapping": mapping_path,
+                "taxonomy": taxonomy_path,
+            },
+            source_archives=loaded.archives,
+            preflight=loaded.preflight,
+            persist_records=True,
+        )
+
+
+def _export_correction_records(
+    root: Path,
+    images: list[ImageRecord],
+    annotations: list[Annotation],
+    policy_path: Path,
+    output_dir: Path,
+    *,
+    base_annotations_ref: str,
+    title: str,
+    input_paths: dict[str, Path] | None = None,
+    extra_input_paths: dict[str, Path] | None = None,
+    source_archives: list[dict] | None = None,
+    preflight: dict | None = None,
+    persist_records: bool = False,
+) -> dict:
+    root = Path(root).resolve(strict=True)
+    output_dir = Path(output_dir)
     if output_dir.exists() or output_dir.is_symlink():
         raise FileExistsError(f"Destination already exists: {output_dir}")
     if output_dir.resolve().is_relative_to(root):
         raise ValueError("Correction output must be outside the image source root")
 
-    images = list(read_records(images_path, ImageRecord))
-    annotations = list(read_records(annotations_path, Annotation))
     policy = load_correction_policy(policy_path)
-
     proposals, reviews, evidence = propose_changes(
         root,
         images,
@@ -118,6 +217,30 @@ def export_correction_run(
     )
 
     output_dir.mkdir(parents=True)
+    if persist_records:
+        inputs_dir = output_dir / "inputs"
+        inputs_dir.mkdir()
+        write_records(inputs_dir / "images.parquet", images, ImageRecord)
+        write_records(inputs_dir / "annotations.parquet", annotations, Annotation)
+        input_refs = {
+            "images": _file_ref(inputs_dir / "images.parquet"),
+            "annotations": _file_ref(inputs_dir / "annotations.parquet"),
+        }
+    else:
+        if input_paths is None:
+            raise ValueError("Correction run requires pinned image and annotation records")
+        input_refs = {name: _file_ref(path) for name, path in input_paths.items()}
+
+    input_refs["policy"] = _file_ref(policy_path)
+    input_refs.update(
+        {
+            name: _file_ref(path)
+            for name, path in (extra_input_paths or {}).items()
+        }
+    )
+    if preflight is not None:
+        write_json(output_dir / "source_preflight.json", preflight)
+
     write_records(output_dir / "correction_proposals.parquet", proposals, CorrectionProposal)
     write_records(output_dir / "correction_reviews.parquet", reviews, ReviewItem)
     write_records(output_dir / "correction_evidence.parquet", evidence, CorrectionEvidence)
@@ -134,9 +257,10 @@ def export_correction_run(
         title=title,
     )
 
-    artifacts = {}
-    for path in sorted(item for item in output_dir.rglob("*") if item.is_file()):
-        artifacts[str(path.relative_to(output_dir))] = _file_ref(path)
+    artifacts = {
+        str(path.relative_to(output_dir)): _file_ref(path)
+        for path in sorted(item for item in output_dir.rglob("*") if item.is_file())
+    }
 
     write_json(
         output_dir / "proposal_manifest.json",
@@ -147,11 +271,8 @@ def export_correction_run(
             "source_root": str(root),
             "base_annotations_ref": base_annotations_ref,
             "policy_revision": policy["revision"],
-            "inputs": {
-                "images": _file_ref(images_path),
-                "annotations": _file_ref(annotations_path),
-                "policy": _file_ref(policy_path),
-            },
+            "inputs": input_refs,
+            "source_archives": source_archives or [],
             "counts": {
                 "images": len(images),
                 "annotations": len(annotations),
@@ -596,12 +717,9 @@ def export_correction_cvat_request(
     if any(request_path.is_relative_to(path) for path in protected):
         raise ValueError("CVAT request must be outside run and input directories")
 
-    base_ref = str(input_paths["annotations"])
-    if manifest["base_annotations_ref"] != base_ref:
-        raise ValueError(
-            "CVAT export requires --base-annotations-ref to equal the "
-            "absolute annotations input path; export a new correction run"
-        )
+    base_ref = manifest["base_annotations_ref"]
+    if type(base_ref) is not str or not base_ref.strip():
+        raise ValueError("Correction run has no pinned annotation base")
 
     decisions = load_correction_review_decisions(
         run_dir / "viewer" / "bundle.json",

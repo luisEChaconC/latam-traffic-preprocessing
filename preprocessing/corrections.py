@@ -1,4 +1,5 @@
 import hashlib
+import io
 import math
 from collections import defaultdict
 from collections.abc import Mapping
@@ -19,7 +20,7 @@ from .contracts import (
     ReviewDecision,
     ReviewItem,
 )
-from .utils import source_path, stable_id
+from .utils import open_source_file, stable_id
 from .validation import valid_box, valid_dimensions
 
 
@@ -267,12 +268,10 @@ def propose_changes(
             continue
 
         try:
-            image_path = source_path(root, image.image_path)
-            if not image_path.is_file():
-                raise ValueError("Image file is missing")
-            with image_path.open("rb") as stream:
-                current_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-            with Image.open(image_path) as decoded:
+            with open_source_file(root, image.image_path) as stream:
+                image_bytes = stream.read()
+            current_hash = hashlib.sha256(image_bytes).hexdigest()
+            with Image.open(io.BytesIO(image_bytes)) as decoded:
                 decoded.load()
                 dimensions_match = decoded.size == (image.width, image.height)
         except (OSError, ValueError) as exc:

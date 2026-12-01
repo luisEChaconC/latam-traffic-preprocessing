@@ -6,6 +6,7 @@ from pathlib import Path
 from .correction_run import (
     apply_correction_cvat_return_review,
     apply_correction_run,
+    export_correction_archive_run,
     export_correction_cvat_request,
     export_correction_cvat_return_review,
     export_correction_run,
@@ -13,11 +14,11 @@ from .correction_run import (
     restore_correction_application,
 )
 from .cvat_exchange import export_edit_request, import_edited_annotations
-from .correction_run import apply_correction_run, export_correction_run
 from .runner import run_inventory, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
 from .scenes import extract_scene_features, run_scene_grouping
 from .viewers.scene_review_viewer.scene_review_viewer import export_scene_review
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
@@ -65,6 +66,16 @@ def main(argv=None):
         correction_export.add_argument(f"--{name}", required=True, type=Path)
     correction_export.add_argument("--base-annotations-ref", required=True)
     correction_export.add_argument(
+        "--title",
+        default="Revisión de correcciones",
+    )
+    correction_archive_export = commands.add_parser(
+        "correction-archive-review-export",
+        help="Generate correction proposals directly from configured YOLO ZIP archives",
+    )
+    for name in ("root", "sources", "mapping-rules", "taxonomy", "policy", "output"):
+        correction_archive_export.add_argument(f"--{name}", required=True, type=Path)
+    correction_archive_export.add_argument(
         "--title",
         default="Revisión de correcciones",
     )
@@ -207,6 +218,16 @@ def main(argv=None):
                 args.policy,
                 args.output,
                 base_annotations_ref=args.base_annotations_ref,
+                title=args.title,
+            )
+        elif args.command == "correction-archive-review-export":
+            result = export_correction_archive_run(
+                args.root,
+                args.sources,
+                args.mapping_rules,
+                args.taxonomy,
+                args.policy,
+                args.output,
                 title=args.title,
             )
         elif args.command == "correction-review-apply":

@@ -1,8 +1,9 @@
+import io
 import math
 import re
 import stat
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .contracts import (
     Annotation,
@@ -13,7 +14,7 @@ from .contracts import (
     ImageRecord,
     issue,
 )
-from .utils import relative_path, source_path, stable_id
+from .utils import open_source_file, relative_path, source_path, stable_id
 from .validation import valid_box, valid_dimensions
 
 
@@ -27,8 +28,8 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
     if not spec.annotation_format.strip():
         raise ValueError("Annotation format must not be empty")
 
-    paths: dict[str, Path] = {}
-    owners: Counter[Path] = Counter()
+    paths: dict[str, Path | str] = {}
+    owners: Counter[Path | str] = Counter()
     ids: set[str] = set()
 
     for image in images:
@@ -41,7 +42,13 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
             if relative_path(ref) != ref:
                 raise ValueError(f"Annotation reference must be normalized: {ref!r}")
 
-            paths[ref] = source_path(base, ref)
+            if any(
+                part.casefold().endswith(".zip")
+                for part in PurePosixPath(ref).parts
+            ):
+                paths[ref] = ref
+            else:
+                paths[ref] = source_path(base, ref)
 
         owners.update({paths[ref] for ref in image.annotation_refs})
 
@@ -110,12 +117,13 @@ def read_annotations(root: Path, spec: DatasetSpec, images: list[ImageRecord]) -
                 continue
 
             try:
-                if not stat.S_ISREG(paths[ref].stat().st_mode):
+                path = paths[ref]
+                if isinstance(path, Path) and not stat.S_ISREG(path.stat().st_mode):
                     raise OSError(f"Annotation is not a regular file: {ref!r}")
 
-                # Preserve physical line boundaries and original text apart from line terminators.
-                with paths[ref].open(encoding="utf-8", newline="") as stream:
-                    lines = stream.readlines()
+                with open_source_file(base, ref) as binary:
+                    text = binary.read().decode("utf-8")
+                lines = io.StringIO(text, newline="").readlines()
             except FileNotFoundError as exc:
                 observation(ref, "not_parsed", "missing")
                 finding("missing_annotation", ref, f"Expected associated file is absent: {exc}")

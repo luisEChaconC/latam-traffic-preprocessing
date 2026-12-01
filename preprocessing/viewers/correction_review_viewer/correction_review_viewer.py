@@ -14,7 +14,7 @@ from ...contracts import (
     ImageRecord,
     ReviewItem,
 )
-from ...utils import source_path
+from ...utils import open_source_file
 
 _ASSETS = Path(__file__).parent
 
@@ -109,13 +109,13 @@ def export_correction_review(
             ):
                 raise ValueError("Image is unreadable or lacks pinned metadata")
 
-            source = source_path(root, image.image_path)
-            with source.open("rb") as stream:
-                current_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            with open_source_file(root, image.image_path) as stream:
+                image_bytes = stream.read()
+            current_hash = hashlib.sha256(image_bytes).hexdigest()
             if current_hash.lower() != image.image_hash.lower():
                 raise ValueError("Image content differs from the manifest")
 
-            with Image.open(source) as opened:
+            with Image.open(io.BytesIO(image_bytes)) as opened:
                 if opened.size != (image.width, image.height):
                     raise ValueError("Image dimensions differ from the manifest")
                 resized = opened.convert("RGB")
