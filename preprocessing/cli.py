@@ -13,6 +13,7 @@ from .correction_run import (
     restore_correction_application,
 )
 from .cvat_exchange import export_edit_request, import_edited_annotations
+from .correction_run import apply_correction_run, export_correction_run
 from .runner import run_inventory, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
 from .scenes import extract_scene_features, run_scene_grouping
