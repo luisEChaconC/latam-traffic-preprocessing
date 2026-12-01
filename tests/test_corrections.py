@@ -217,6 +217,15 @@ class ProposeChangesTests(unittest.TestCase):
             None,
             "Not the same rider.",
         )
+        edit = ReviewDecision(
+            decision.decision_id,
+            decision.review_id,
+            decision.base_artifact_ref,
+            "edit",
+            decision.actor,
+            None,
+            "Needs CVAT editing.",
+        )
         original = [self.vehicle, self.person]
 
         self.assertEqual(
@@ -224,6 +233,16 @@ class ProposeChangesTests(unittest.TestCase):
                 original,
                 [change],
                 [rejected],
+                base_annotations_ref="annotations-v1",
+                images=[self.image],
+            ),
+            original,
+        )
+        self.assertEqual(
+            apply_changes(
+                original,
+                [change],
+                [edit],
                 base_annotations_ref="annotations-v1",
                 images=[self.image],
             ),
