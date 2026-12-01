@@ -106,7 +106,7 @@ datasets:
         action: map
         target_class: truck
 
-  "07_detecting_ motorcyclists_in_pedestrian_areas":
+  07_detecting_motorcyclists_in_pedestrian_areas:
     classes:
       "0":
         original_name: MMNAP
@@ -125,7 +125,53 @@ datasets:
         action: map
         target_class: pedestrian
 
-  08_top_view_vehicle_detection:
+  08_top_view_vehicle_detection__train:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+
+  08_top_view_vehicle_detection__valid:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+
+  08_top_view_vehicle_detection__test:
     classes:
       "0":
         original_name: Bus
@@ -204,7 +250,249 @@ datasets:
         action: map
         target_class: truck
 
-  14_vehicle_detection_image_dataset:
+  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov8__train:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov8__valid:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov8__test:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov9__train:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov9__valid:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__apply_grayscale_v9_yolov9__test:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__train:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__valid:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov8__test:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov9__train:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov9__valid:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+  14_vehicle_detection_image_dataset__no_grayscale_v8_yolov9__test:
     classes:
       "0":
         original_name: Bus
