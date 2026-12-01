@@ -299,6 +299,8 @@ Upload pairs use exact destinations. For a directory source the destination
 receives its contents. Keep upload destinations separate from the scheduler
 log directory. Files already staged can be reused. Each generated
 package needs a fresh remote staging directory and permits one submission.
+The batch requests no automatic requeue to preserve a fresh output directory
+for each execution. Generate a new package to rerun a failed or preempted job.
 If submission is ambiguous, inspect the queue and accounting for
 `{config["job_name"]}` before deciding whether to generate a new package.
 
