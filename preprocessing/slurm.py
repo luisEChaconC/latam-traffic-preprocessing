@@ -165,9 +165,9 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
     logs = _path(request.log_directory, "log_directory", absolute=True, allow_root=True)
     reserved = [package / name for name in (".latam", "job.sbatch", "runs")]
 
-    # Slurm disables filename substitution when the pattern contains a backslash.
-    if "\\" in str(logs):
-        raise ValueError("log_directory cannot contain a backslash")
+    # Keep the quoted Slurm pattern free of backslash escapes so that %j expands.
+    if '"' in str(logs) or "\\" in str(logs):
+        raise ValueError("log_directory cannot contain a double quote or backslash")
     if any(logs.is_relative_to(path) for path in reserved):
         raise ValueError("log_directory overlaps a reserved package path")
 
@@ -217,7 +217,7 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
 
 def _log_directive(directory: str, suffix: str) -> str:
     pattern = directory.rstrip("/").replace("%", "%%") + f"/slurm-%j.{suffix}"
-    return '"' + pattern.replace('"', r'\"') + '"'
+    return f'"{pattern}"'
 
 
 def _batch(request: SlurmJobRequest, config: dict) -> str:
