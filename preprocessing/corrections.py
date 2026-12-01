@@ -1,4 +1,5 @@
 import hashlib
+import io
 import math
 from collections import defaultdict
 from collections.abc import Mapping
@@ -19,7 +20,7 @@ from .contracts import (
     ReviewDecision,
     ReviewItem,
 )
-from .utils import source_path, stable_id
+from .utils import open_source_file, stable_id
 from .validation import valid_box, valid_dimensions
 
 
@@ -61,6 +62,11 @@ def _box_contains(outer, inner) -> bool:
     ox1, oy1, ox2, oy2 = outer
     ix1, iy1, ix2, iy2 = inner
     return ox1 <= ix1 and oy1 <= iy1 and ix2 <= ox2 and iy2 <= oy2
+
+
+def _is_disabled_rule(rule: Mapping[str, object]) -> bool:
+    return all(value is None for value in rule.values())
+
 
 def _is_candidate(metrics: dict[str, float], rule: Mapping[str, object]) -> bool:
     overlap = metrics["intersection_over_person_area"]
@@ -262,12 +268,10 @@ def propose_changes(
             continue
 
         try:
-            image_path = source_path(root, image.image_path)
-            if not image_path.is_file():
-                raise ValueError("Image file is missing")
-            with image_path.open("rb") as stream:
-                current_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-            with Image.open(image_path) as decoded:
+            with open_source_file(root, image.image_path) as stream:
+                image_bytes = stream.read()
+            current_hash = hashlib.sha256(image_bytes).hexdigest()
+            with Image.open(io.BytesIO(image_bytes)) as decoded:
                 decoded.load()
                 dimensions_match = decoded.size == (image.width, image.height)
         except (OSError, ValueError) as exc:
@@ -337,12 +341,13 @@ def propose_changes(
             rule = rules[rule_name]
             if type(rule) is not dict:
                 raise ValueError(f"Malformed candidate rule: {rule_name}")
+            disabled_rule = _is_disabled_rule(rule)
 
             for person in people:
                 metrics = _pair_metrics(person, vehicle)
                 pair = (vehicle.annotation_id, person.annotation_id)
                 metrics_by_pair[pair] = metrics
-                if _is_candidate(metrics, rule):
+                if not disabled_rule and _is_candidate(metrics, rule):
                     candidate_pairs.add(pair)
                     vehicle_node = ("vehicle", vehicle.annotation_id)
                     person_node = ("person", person.annotation_id)
@@ -560,8 +565,11 @@ def accepted_change_from_proposal(
     ]
     if (
         len(vehicles) != 1
-        or not any(parent.target_class == "person" for parent in parents)
-        or any(parent.target_class not in ("motorcycle", "bicycle", "person") for parent in parents)
+        or not any(parent.target_class == "pedestrian" for parent in parents)
+        or any(
+            parent.target_class not in ("motorcycle", "bicycle", "pedestrian")
+            for parent in parents
+        )
     ):
         raise ValueError("An accepted proposal must merge one vehicle and its occupant(s)")
 
@@ -580,7 +588,7 @@ def accepted_change_from_proposal(
     )
 
     if proposal.rule_id == _ALREADY_COMPLIANT_RULE:
-        people = [row for row in parents if row.target_class == "person"]
+        people = [row for row in parents if row.target_class == "pedestrian"]
         if (
             len(parents) != 2
             or len(vehicles) != 1
@@ -794,7 +802,7 @@ def apply_changes(
             if (
                 change.rule_id != _ALREADY_COMPLIANT_RULE
                 or len(parents) != 1
-                or parents[0].target_class != "person"
+                or parents[0].target_class != "pedestrian"
             ):
                 raise ValueError("Invalid person-only removal change")
 
@@ -824,7 +832,10 @@ def apply_changes(
         ]
         if len(vehicle_parents) != 1:
             raise ValueError(f"Change {change.change_id} must consume exactly one vehicle")
-        if any(row.target_class not in ("motorcycle", "bicycle", "person") for row in parents):
+        if any(
+            row.target_class not in ("motorcycle", "bicycle", "pedestrian")
+            for row in parents
+        ):
             raise ValueError(f"Change {change.change_id} consumes an unrelated class")
 
         replacement = change.replacement_annotations[0]
@@ -910,7 +921,7 @@ _UniqueKeyLoader.add_constructor(
 
 
 def load_correction_policy(path: Path) -> dict[str, object]:
-    """Load and strictly validate a version-1 motorcycle/bicycle policy."""
+    """Load a version-1 policy; an all-null class rule is disabled."""
     path = Path(path).resolve(strict=True)
     raw = path.read_bytes()
 
@@ -992,6 +1003,13 @@ def load_correction_policy(path: Path) -> dict[str, object]:
         rule = rules[vehicle]
         if type(rule) is not dict or set(rule) != threshold_names:
             raise ValueError(f"Policy rule {vehicle!r} has missing or unexpected thresholds")
+
+        if all(value is None for value in rule.values()):
+            continue
+        if any(value is None for value in rule.values()):
+            raise ValueError(
+                f"{vehicle}: thresholds must be numeric or all null to disable the rule"
+            )
 
         values = {}
         for name, value in rule.items():

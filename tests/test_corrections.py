@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
 from PIL import Image
 
 from preprocessing.contracts import (
@@ -14,7 +15,13 @@ from preprocessing.contracts import (
     MappingAction,
     ReviewDecision,
 )
-from preprocessing.corrections import apply_review_decisions, accepted_change_from_proposal, apply_changes, propose_changes
+from preprocessing.corrections import (
+    accepted_change_from_proposal,
+    apply_changes,
+    apply_review_decisions,
+    load_correction_policy,
+    propose_changes,
+)
 from preprocessing.storage import read_records, write_records
 from preprocessing.utils import stable_id
 from preprocessing.correction_review_application import apply_correction_review
@@ -45,7 +52,7 @@ class ProposeChangesTests(unittest.TestCase):
         policy_path.write_text("test policy", encoding="utf-8")
         self.policy = {
             "classes": {
-                "person": "person",
+                "person": "pedestrian",
                 "motorcycle": "motorcycle",
                 "bicycle": "bicycle",
             },
@@ -82,7 +89,7 @@ class ProposeChangesTests(unittest.TestCase):
             "2",
             "person",
             (35.0, 10.0, 55.0, 50.0),
-            "person",
+            "pedestrian",
             MappingAction.MAP,
         )
 
@@ -107,6 +114,34 @@ class ProposeChangesTests(unittest.TestCase):
         self.assertEqual(reviews[0].subject_ref, proposals[0].proposal_id)
         self.assertEqual(evidence[0].state, "candidate")
         self.assertEqual(evidence[0].proposal_id, proposals[0].proposal_id)
+
+    def test_disabled_bicycle_rule_keeps_pair_as_non_candidate(self):
+        self.policy["candidate_rules"]["bicycle"] = {
+            name: None for name in self.policy["candidate_rules"]["bicycle"]
+        }
+        bicycle = Annotation(
+            "bicycle-1",
+            "image-1",
+            "labels/scene.txt#line=1",
+            "3",
+            "bicycle",
+            self.vehicle.bbox_xyxy,
+            "bicycle",
+            MappingAction.MAP,
+        )
+
+        proposals, reviews, evidence = self.propose([bicycle, self.person])
+
+        self.assertEqual(proposals, [])
+        self.assertEqual(reviews, [])
+        pair_evidence = [
+            row
+            for row in evidence
+            if row.vehicle_annotation_id == bicycle.annotation_id
+            and row.person_annotation_id == self.person.annotation_id
+        ]
+        self.assertEqual(len(pair_evidence), 1)
+        self.assertEqual(pair_evidence[0].state, "not_candidate")
 
     def test_many_to_one_candidate_is_unresolved(self):
         second_vehicle = Annotation(
@@ -381,7 +416,7 @@ class ProposeChangesTests(unittest.TestCase):
             "2",
             "person",
             (40.0, 12.0, 60.0, 52.0),
-            "person",
+            "pedestrian",
             MappingAction.MAP,
         )
         first_change, first_decision = self.make_change(
@@ -520,8 +555,18 @@ class ProposeChangesTests(unittest.TestCase):
             evidence,
             bundle_dir,
             base_annotations_ref="annotations-v1",
+            pilot_controls=[{
+                "image_id": self.image.image_id,
+                "dataset": "Pilot",
+                "outcome": "visible_rider",
+                "note": "",
+            }],
         )
         bundle = json.loads((bundle_dir / "bundle.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(bundle["pilot_controls"]), 1)
+        self.assertIsNotNone(bundle["images"][self.image.image_id]["preview"])
+        viewer_html = (bundle_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Controles informativos del piloto", viewer_html)
         decisions_path = self.root / "decisions.json"
         decisions_path.write_text(
             json.dumps({
@@ -557,6 +602,43 @@ class ProposeChangesTests(unittest.TestCase):
         self.assertEqual(len(decisions), 1)
         self.assertEqual(len(effective), 1)
         self.assertEqual(effective[0].bbox_xyxy, proposals[0].bbox_xyxy)
+
+
+class CorrectionPolicyLoadTests(unittest.TestCase):
+    def setUp(self):
+        self.policy_path = (
+            Path(__file__).resolve().parents[1]
+            / "config"
+            / "correction_policy.yaml"
+        )
+
+    def test_all_null_bicycle_rule_loads_as_disabled(self):
+        policy = load_correction_policy(self.policy_path)
+
+        self.assertTrue(
+            all(
+                value is None
+                for value in policy["candidate_rules"]["bicycle"].values()
+            )
+        )
+        self.assertTrue(
+            all(
+                isinstance(value, (int, float))
+                for value in policy["candidate_rules"]["motorcycle"].values()
+            )
+        )
+
+    def test_partially_null_rule_is_rejected(self):
+        policy = yaml.safe_load(self.policy_path.read_text(encoding="utf-8"))
+        policy["candidate_rules"]["bicycle"][
+            "max_normalized_center_distance"
+        ] = 1.0
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "policy.yaml"
+            path.write_text(yaml.safe_dump(policy), encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "all null to disable"):
+                load_correction_policy(path)
 
 if __name__ == "__main__":
     unittest.main()

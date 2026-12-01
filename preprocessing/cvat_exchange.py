@@ -21,7 +21,7 @@ from .contracts import (
     ReviewItem,
 )
 from .storage import read_records, write_json
-from .utils import source_path, stable_id
+from .utils import open_source_file, source_path, source_sha256, stable_id
 
 _VERSION = 1
 _MAX_XML_BYTES = 64 * 1024 * 1024
@@ -252,12 +252,13 @@ def export_edit_package(
         ):
             raise ValueError("Proposal parent annotations do not match the pinned review")
 
-        path = source_path(source_root, image.image_path)
+        with open_source_file(source_root, image.image_path) as stream:
+            data = stream.read()
 
-        if not image.image_hash or _digest(path) != image.image_hash:
+        if not image.image_hash or hashlib.sha256(data).hexdigest() != image.image_hash:
             raise ValueError("Changed or unpinned source image")
 
-        with Image.open(path) as decoded:
+        with Image.open(io.BytesIO(data)) as decoded:
             decoded.load()
 
             if decoded.size != (image.width, image.height) or decoded.format not in {"JPEG", "PNG"}:
@@ -360,8 +361,8 @@ def export_edit_package(
 
     with zipfile.ZipFile(directory / "images.zip", "x", compression=zipfile.ZIP_STORED) as archive:
         for index, case in enumerate(cases):
-            path = source_path(source_root, case["image_path"])
-            data = path.read_bytes()
+            with open_source_file(source_root, case["image_path"]) as stream:
+                data = stream.read()
 
             if hashlib.sha256(data).hexdigest() != case["image_sha256"]:
                 raise ValueError("Source image changed during export")
@@ -453,7 +454,7 @@ def export_edit_package(
         _reference(ref)
 
     for case in cases:
-        if _digest(source_path(source_root, case["image_path"])) != case["image_sha256"]:
+        if source_sha256(source_root, case["image_path"]) != case["image_sha256"]:
             raise ValueError("Source image changed during export")
 
     manifest = {
@@ -716,7 +717,7 @@ def import_edited_annotations(
 
     for case in manifest["cases"]:
         if (
-            _digest(source_path(Path(manifest["source_root"]), case["image_path"]))
+            source_sha256(Path(manifest["source_root"]), case["image_path"])
             != case["image_sha256"]
         ):
             raise ValueError("Source image changed since export")
@@ -841,7 +842,7 @@ def import_edited_annotations(
 
     for case in manifest["cases"]:
         if (
-            _digest(source_path(Path(manifest["source_root"]), case["image_path"]))
+            source_sha256(Path(manifest["source_root"]), case["image_path"])
             != case["image_sha256"]
         ):
             raise ValueError("Source image changed during import")

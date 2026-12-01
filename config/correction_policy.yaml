@@ -1,8 +1,8 @@
 version: 1
-revision: motorcycle-bicycle-correction-v1
+revision: motorcycle-bicycle-correction-v3-pilot-2026-12-01
 
 classes:
-  person: person
+  person: pedestrian
   motorcycle: motorcycle
   bicycle: bicycle
 
@@ -24,14 +24,15 @@ metric_definitions:
 
 candidate_rules:
   motorcycle:
-    min_intersection_over_person_area: null
-    max_normalized_center_distance: null
-    min_person_vehicle_height_ratio: null
-    max_person_vehicle_height_ratio: null
-    min_relative_vertical_position: null
-    max_relative_vertical_position: null
+    min_intersection_over_person_area: 0.03
+    max_normalized_center_distance: 1.20
+    min_person_vehicle_height_ratio: 0.50
+    max_person_vehicle_height_ratio: 1.30
+    min_relative_vertical_position: -1.30
+    max_relative_vertical_position: 0.10
 
   bicycle:
+    # All-null thresholds disable this class until its pilot is calibrated.
     min_intersection_over_person_area: null
     max_normalized_center_distance: null
     min_person_vehicle_height_ratio: null

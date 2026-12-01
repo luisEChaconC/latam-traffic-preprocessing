@@ -11,9 +11,9 @@ from .contracts import (
     ReviewDecision,
     ReviewItem,
 )
+from .correction_reporting import build_correction_report
 from .corrections import apply_review_decisions
 from .storage import write_json, write_records
-
 from .viewers.correction_review_viewer.correction_review_viewer import (
     _ASSETS,
     _json_bytes,
@@ -59,6 +59,8 @@ def load_correction_review_decisions(
         raise ValueError("Invalid correction review bundle")
 
     snapshot_fields = ("title", "base_revision", "images", "cases")
+    if "pilot_controls" in bundle:
+        snapshot_fields += ("pilot_controls",)
     if any(field not in bundle for field in snapshot_fields):
         raise ValueError("Correction review bundle is missing snapshot fields")
 
@@ -182,10 +184,21 @@ def publish_correction_review(
     output_dir: Path,
     *,
     expected_base_annotations_ref: str,
+    base_annotations_input_ref: dict,
+    source_root: Path,
+    lineage: dict | None = None,
 ) -> dict:
     bundle_path = Path(bundle_path)
     decisions_path = Path(decisions_path)
     output_dir = Path(output_dir)
+
+    if (
+        type(base_annotations_input_ref) is not dict
+        or type(base_annotations_input_ref.get("path")) is not str
+        or not Path(base_annotations_input_ref["path"]).is_absolute()
+        or type(base_annotations_input_ref.get("sha256")) is not str
+    ):
+        raise ValueError("A pinned base annotation input reference is required")
 
     if output_dir.exists() or output_dir.is_symlink():
         raise FileExistsError(f"Destination already exists: {output_dir}")
@@ -224,8 +237,35 @@ def publish_correction_review(
     pending_reviews = [
         review for review in reviews if review.review_id not in decided_reviews
     ]
+    edited_review_ids = set()
+    if lineage is not None:
+        supplied_edited_ids = lineage.get("edited_review_ids", [])
+        if (
+            type(supplied_edited_ids) is not list
+            or any(type(review_id) is not str for review_id in supplied_edited_ids)
+            or len(supplied_edited_ids) != len(set(supplied_edited_ids))
+        ):
+            raise ValueError("Lineage has invalid edited review IDs")
+        edited_review_ids = set(supplied_edited_ids)
+    correction_report = build_correction_report(
+        revision,
+        annotations,
+        effective,
+        images,
+        proposals,
+        evidence,
+        reviews,
+        decisions,
+        changes,
+        edited_review_ids=edited_review_ids,
+    )
 
     output_dir.mkdir(parents=True)
+    write_records(
+        output_dir / "base_annotations.parquet",
+        annotations,
+        Annotation,
+    )
     write_records(output_dir / "effective_annotations.parquet", effective, Annotation)
     write_records(output_dir / "correction_proposals.parquet", proposals, CorrectionProposal)
     write_records(output_dir / "correction_evidence.parquet", evidence, CorrectionEvidence)
@@ -240,8 +280,10 @@ def publish_correction_review(
             "changes": [_change_json(change) for change in changes],
         },
     )
+    write_json(output_dir / "correction_report.json", correction_report)
 
     counts = {
+        "base_annotations.parquet": len(annotations),
         "effective_annotations.parquet": len(effective),
         "correction_proposals.parquet": len(proposals),
         "correction_evidence.parquet": len(evidence),
@@ -249,6 +291,10 @@ def publish_correction_review(
         "pending_reviews.parquet": len(pending_reviews),
         "review_decisions.parquet": len(decisions),
         "annotation_changes.json": len(changes),
+        "correction_report.json": sum(
+            len(dataset["by_target_class"])
+            for dataset in correction_report["by_dataset"]
+        ),
     }
     artifacts = {
         name: {
@@ -258,27 +304,31 @@ def publish_correction_review(
         for name, count in counts.items()
     }
 
-    write_json(
-        output_dir / "application_manifest.json",
-        {
-            "schema": "correction-application",
-            "schema_version": 1,
-            "revision": revision,
-            "base_annotations_ref": expected_base_annotations_ref,
-            "viewer_snapshot_id": bundle["snapshot_id"],
-            "decisions_sha256": decisions_sha256,
-            "review_complete": not pending_reviews,
-            "counts": {
-                "accepted_changes": len(changes),
-                "pending_reviews": len(pending_reviews),
-            },
-            "artifacts": artifacts,
+    application_manifest = {
+        "schema": "correction-application",
+        "schema_version": 1,
+        "revision": revision,
+        "base_annotations_ref": expected_base_annotations_ref,
+        "base_annotations_input_ref": base_annotations_input_ref,
+        "source_root": str(Path(source_root).resolve(strict=True)),
+        "viewer_snapshot_id": bundle["snapshot_id"],
+        "decisions_sha256": decisions_sha256,
+        "review_complete": not pending_reviews,
+        "counts": {
+            "accepted_changes": len(changes),
+            "pending_reviews": len(pending_reviews),
         },
-    )
+        "artifacts": artifacts,
+    }
+    if lineage is not None:
+        application_manifest["lineage"] = lineage
+
+    write_json(output_dir / "application_manifest.json", application_manifest)
 
     return {
         "revision": revision,
         "review_complete": not pending_reviews,
         "accepted_changes": len(changes),
         "pending_reviews": len(pending_reviews),
+        "report": str(output_dir / "correction_report.json"),
     }

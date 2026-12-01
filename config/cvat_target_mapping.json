@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "revision": "cvat-target-mapping-v2",
+  "target_to_cvat": {
+    "pedestrian": "person",
+    "bicycle": "bicycle",
+    "car": "car",
+    "motorcycle": "motorcycle",
+    "bus": "bus",
+    "truck": "truck"
+  }
+}

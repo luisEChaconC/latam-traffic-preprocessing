@@ -10,9 +10,29 @@
   <header>
     <h1>@@TITLE@@</h1>
     <p>Revisor: <strong id="actor"></strong> · <span id="progress"></span></p>
-    <button id="download">Descargar decisiones JSON</button>
+    <div class="toolbar">
+      <button id="previous-page" type="button">Anterior</button>
+      <button id="next-page" type="button">Siguiente</button>
+      <button id="next-undecided" type="button">Siguiente sin decisión</button>
+      <label class="toggle">
+        <input id="show-all" type="checkbox">
+        Mostrar casos ya decididos
+      </label>
+      <label class="file-button" for="import-decisions">Cargar decisiones JSON</label>
+      <input id="import-decisions" type="file" accept="application/json,.json">
+      <button id="download" type="button">Descargar decisiones JSON</button>
+      <span id="page"></span>
+    </div>
     <span id="status" role="status"></span>
   </header>
+  <section id="pilot-controls" hidden>
+    <h2>Controles informativos del piloto</h2>
+    <p>
+      Se muestra el resultado ya registrado en el piloto como contexto;
+      estos controles no generan decisiones ni modifican las etiquetas.
+    </p>
+    <div id="pilot-control-cases"></div>
+  </section>
   <main id="cases"></main>
   <script id="bundle" type="application/json">@@BUNDLE@@</script>
   <script src="correction_review_viewer.js" defer></script>
