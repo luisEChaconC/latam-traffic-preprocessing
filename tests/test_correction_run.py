@@ -55,7 +55,7 @@ class CorrectionRunTests(unittest.TestCase):
                 "2",
                 "person",
                 (35.0, 10.0, 55.0, 50.0),
-                "person",
+                "pedestrian",
                 MappingAction.MAP,
             ),
         ]

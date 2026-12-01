@@ -1,8 +1,8 @@
 version: 1
-revision: motorcycle-bicycle-correction-v1
+revision: motorcycle-bicycle-correction-v2
 
 classes:
-  person: person
+  person: pedestrian
   motorcycle: motorcycle
   bicycle: bicycle
 

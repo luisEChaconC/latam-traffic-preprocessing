@@ -560,8 +560,11 @@ def accepted_change_from_proposal(
     ]
     if (
         len(vehicles) != 1
-        or not any(parent.target_class == "person" for parent in parents)
-        or any(parent.target_class not in ("motorcycle", "bicycle", "person") for parent in parents)
+        or not any(parent.target_class == "pedestrian" for parent in parents)
+        or any(
+            parent.target_class not in ("motorcycle", "bicycle", "pedestrian")
+            for parent in parents
+        )
     ):
         raise ValueError("An accepted proposal must merge one vehicle and its occupant(s)")
 
@@ -580,7 +583,7 @@ def accepted_change_from_proposal(
     )
 
     if proposal.rule_id == _ALREADY_COMPLIANT_RULE:
-        people = [row for row in parents if row.target_class == "person"]
+        people = [row for row in parents if row.target_class == "pedestrian"]
         if (
             len(parents) != 2
             or len(vehicles) != 1
@@ -794,7 +797,7 @@ def apply_changes(
             if (
                 change.rule_id != _ALREADY_COMPLIANT_RULE
                 or len(parents) != 1
-                or parents[0].target_class != "person"
+                or parents[0].target_class != "pedestrian"
             ):
                 raise ValueError("Invalid person-only removal change")
 
@@ -824,7 +827,10 @@ def apply_changes(
         ]
         if len(vehicle_parents) != 1:
             raise ValueError(f"Change {change.change_id} must consume exactly one vehicle")
-        if any(row.target_class not in ("motorcycle", "bicycle", "person") for row in parents):
+        if any(
+            row.target_class not in ("motorcycle", "bicycle", "pedestrian")
+            for row in parents
+        ):
             raise ValueError(f"Change {change.change_id} consumes an unrelated class")
 
         replacement = change.replacement_annotations[0]

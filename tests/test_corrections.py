@@ -45,7 +45,7 @@ class ProposeChangesTests(unittest.TestCase):
         policy_path.write_text("test policy", encoding="utf-8")
         self.policy = {
             "classes": {
-                "person": "person",
+                "person": "pedestrian",
                 "motorcycle": "motorcycle",
                 "bicycle": "bicycle",
             },
@@ -82,7 +82,7 @@ class ProposeChangesTests(unittest.TestCase):
             "2",
             "person",
             (35.0, 10.0, 55.0, 50.0),
-            "person",
+            "pedestrian",
             MappingAction.MAP,
         )
 
@@ -381,7 +381,7 @@ class ProposeChangesTests(unittest.TestCase):
             "2",
             "person",
             (40.0, 12.0, 60.0, 52.0),
-            "person",
+            "pedestrian",
             MappingAction.MAP,
         )
         first_change, first_decision = self.make_change(

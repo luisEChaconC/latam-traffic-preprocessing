@@ -2,7 +2,7 @@
 version: 1
 
 classes:
-  0: person
+  0: pedestrian
   1: bicycle
   2: car
   3: motorcycle

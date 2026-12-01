@@ -432,9 +432,9 @@ def export_correction_cvat_request(
         ]
         if (
             len(vehicles) != 1
-            or not any(parent.target_class == "person" for parent in parents)
+            or not any(parent.target_class == "pedestrian" for parent in parents)
             or any(
-                parent.target_class not in ("motorcycle", "bicycle", "person")
+                parent.target_class not in ("motorcycle", "bicycle", "pedestrian")
                 for parent in parents
             )
             or proposal.target_class != vehicles[0].target_class
