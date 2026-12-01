@@ -1,14 +1,18 @@
 import argparse
 import json
 import logging
+import webbrowser
 from pathlib import Path
 
-from .cvat_exchange import export_edit_request, import_edited_annotations
 from .correction_run import apply_correction_run, export_correction_run
+from .cvat_exchange import export_edit_request, import_edited_annotations
+from .duplicate_preferences import apply_exact_duplicate_selections
+from .duplicate_review import export_duplicate_review
 from .runner import run_inventory, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
 from .scenes import extract_scene_features, run_scene_grouping
 from .viewers.scene_review_viewer.scene_review_viewer import export_scene_review
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
@@ -65,6 +69,25 @@ def main(argv=None):
     )
     for name in ("run", "decisions", "output"):
         correction_apply.add_argument(f"--{name}", required=True, type=Path)
+    duplicate_export = commands.add_parser(
+        "duplicate-review-export",
+        help="Export an exact-duplicate label review viewer from a completed inventory run",
+    )
+    duplicate_export.add_argument("--root", required=True, type=Path)
+    duplicate_export.add_argument("--run", required=True, type=Path)
+    duplicate_export.add_argument("--output", required=True, type=Path)
+    duplicate_export.add_argument("--preferences", type=Path)
+    duplicate_export.add_argument(
+        "--open", action="store_true", help="Open the exported local viewer in a browser"
+    )
+    duplicate_apply = commands.add_parser(
+        "duplicate-review-apply",
+        help="Apply downloaded exact-duplicate label preferences to a derived revision",
+    )
+    duplicate_apply.add_argument("--root", required=True, type=Path)
+    duplicate_apply.add_argument("--bundle", required=True, type=Path)
+    duplicate_apply.add_argument("--preferences", required=True, type=Path)
+    duplicate_apply.add_argument("--output", required=True, type=Path)
     extract = commands.add_parser("scene-extract", help="Extract reusable scene embeddings")
     group = commands.add_parser("scene-group", help="Group retained images using saved embeddings")
     review = commands.add_parser(
@@ -164,6 +187,33 @@ def main(argv=None):
                 args.decisions,
                 args.output,
             )
+        elif args.command == "duplicate-review-export":
+            default_preferences = args.output.parent / f"{args.output.name}-preferences.csv"
+            preferences = args.preferences or default_preferences
+            result = export_duplicate_review(
+                args.root,
+                args.run,
+                args.output,
+                preferences,
+            )
+            if args.open:
+                try:
+                    result["browser_opened"] = webbrowser.open(
+                        Path(result["index"]).resolve().as_uri()
+                    )
+                except webbrowser.Error:
+                    result["browser_opened"] = False
+        elif args.command == "duplicate-review-apply":
+            result = {
+                "application": str(
+                    apply_exact_duplicate_selections(
+                        args.root,
+                        args.bundle,
+                        args.preferences,
+                        args.output,
+                    )
+                )
+            }
         elif args.command == "scene-extract":
             extract_scene_features(
                 args.root,
@@ -221,7 +271,7 @@ def main(argv=None):
                     )
                 )
             }
-    except (OSError, ValueError, ImportError) as exc:
+    except (OSError, ValueError, ImportError, RuntimeError) as exc:
         parser.exit(1, f"{args.command.capitalize()} failed: {exc}\n")
 
     if args.command == "inventory":
