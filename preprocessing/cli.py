@@ -4,11 +4,11 @@ import logging
 from pathlib import Path
 
 from .cvat_exchange import export_edit_request, import_edited_annotations
+from .correction_run import apply_correction_run, export_correction_run
 from .runner import run_inventory, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
 from .scenes import extract_scene_features, run_scene_grouping
 from .viewers.scene_review_viewer.scene_review_viewer import export_scene_review
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
@@ -48,6 +48,23 @@ def main(argv=None):
     provisional.add_argument("--test-fraction", required=True, type=float)
     provisional.add_argument("--duplicate-application", type=Path)
     provisional.add_argument("--copy-images", action="store_true")
+    correction_export = commands.add_parser(
+        "correction-review-export",
+        help="Generate correction proposals and export the local review viewer",
+    )
+    for name in ("root", "images", "annotations", "policy", "output"):
+        correction_export.add_argument(f"--{name}", required=True, type=Path)
+    correction_export.add_argument("--base-annotations-ref", required=True)
+    correction_export.add_argument(
+        "--title",
+        default="Revisión de correcciones",
+    )
+    correction_apply = commands.add_parser(
+        "correction-review-apply",
+        help="Apply reviewed decisions and publish a correction revision",
+    )
+    for name in ("run", "decisions", "output"):
+        correction_apply.add_argument(f"--{name}", required=True, type=Path)
     extract = commands.add_parser("scene-extract", help="Extract reusable scene embeddings")
     group = commands.add_parser("scene-group", help="Group retained images using saved embeddings")
     review = commands.add_parser(
@@ -130,6 +147,22 @@ def main(argv=None):
                 test_fraction=args.test_fraction,
                 duplicate_application=args.duplicate_application,
                 copy_images=args.copy_images,
+            )
+        elif args.command == "correction-review-export":
+            result = export_correction_run(
+                args.root,
+                args.images,
+                args.annotations,
+                args.policy,
+                args.output,
+                base_annotations_ref=args.base_annotations_ref,
+                title=args.title,
+            )
+        elif args.command == "correction-review-apply":
+            result = apply_correction_run(
+                args.run,
+                args.decisions,
+                args.output,
             )
         elif args.command == "scene-extract":
             extract_scene_features(
