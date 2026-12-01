@@ -5,12 +5,14 @@ from pathlib import Path
 from .contracts import (
     Annotation,
     AnnotationChange,
+    CorrectionEvidence,
     CorrectionProposal,
     ImageRecord,
     ReviewDecision,
     ReviewItem,
 )
 from .corrections import apply_review_decisions
+from .storage import write_json, write_records
 
 from .viewers.correction_review_viewer.correction_review_viewer import (
     _ASSETS,
@@ -139,3 +141,144 @@ def apply_correction_review(
         base_annotations_ref=expected_base_annotations_ref,
     )
     return effective, changes, decisions
+
+def _file_sha256(path: Path) -> str:
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _change_json(change: AnnotationChange) -> dict:
+    return {
+        "change_id": change.change_id,
+        "image_id": change.image_id,
+        "base_annotations_ref": change.base_annotations_ref,
+        "parent_annotation_ids": list(change.parent_annotation_ids),
+        "rule_id": change.rule_id,
+        "decision_ref": change.decision_ref,
+        "replacement_annotations": [
+            {
+                "annotation_id": row.annotation_id,
+                "image_id": row.image_id,
+                "source_ref": row.source_ref,
+                "raw_class_id": row.raw_class_id,
+                "raw_class_name": row.raw_class_name,
+                "bbox_xyxy": list(row.bbox_xyxy),
+                "target_class": row.target_class,
+                "mapping_action": row.mapping_action.value,
+            }
+            for row in change.replacement_annotations
+        ],
+    }
+
+
+def publish_correction_review(
+    bundle_path: Path,
+    decisions_path: Path,
+    annotations: list[Annotation],
+    images: list[ImageRecord],
+    proposals: list[CorrectionProposal],
+    reviews: list[ReviewItem],
+    evidence: list[CorrectionEvidence],
+    output_dir: Path,
+    *,
+    expected_base_annotations_ref: str,
+) -> dict:
+    bundle_path = Path(bundle_path)
+    decisions_path = Path(decisions_path)
+    output_dir = Path(output_dir)
+
+    if output_dir.exists() or output_dir.is_symlink():
+        raise FileExistsError(f"Destination already exists: {output_dir}")
+
+    input_dirs = {
+        bundle_path.resolve().parent,
+        decisions_path.resolve().parent,
+    }
+    if any(output_dir.resolve().is_relative_to(path) for path in input_dirs):
+        raise ValueError("Output must be outside the review input directories")
+
+    effective, changes, decisions = apply_correction_review(
+        bundle_path,
+        decisions_path,
+        annotations,
+        images,
+        proposals,
+        reviews,
+        expected_base_annotations_ref=expected_base_annotations_ref,
+    )
+
+    bundle = _read_json(bundle_path)
+    decisions_sha256 = _file_sha256(decisions_path)
+    revision = hashlib.sha256(
+        (
+            f"{expected_base_annotations_ref}\0"
+            f"{bundle['snapshot_id']}\0{decisions_sha256}"
+        ).encode("utf-8")
+    ).hexdigest()
+
+    decided_reviews = {
+        decision.review_id
+        for decision in decisions
+        if decision.outcome in ("accept", "reject")
+    }
+    pending_reviews = [
+        review for review in reviews if review.review_id not in decided_reviews
+    ]
+
+    output_dir.mkdir(parents=True)
+    write_records(output_dir / "effective_annotations.parquet", effective, Annotation)
+    write_records(output_dir / "correction_proposals.parquet", proposals, CorrectionProposal)
+    write_records(output_dir / "correction_evidence.parquet", evidence, CorrectionEvidence)
+    write_records(output_dir / "review_items.parquet", reviews, ReviewItem)
+    write_records(output_dir / "pending_reviews.parquet", pending_reviews, ReviewItem)
+    write_records(output_dir / "review_decisions.parquet", decisions, ReviewDecision)
+    write_json(
+        output_dir / "annotation_changes.json",
+        {
+            "schema": "correction-annotation-changes",
+            "schema_version": 1,
+            "changes": [_change_json(change) for change in changes],
+        },
+    )
+
+    counts = {
+        "effective_annotations.parquet": len(effective),
+        "correction_proposals.parquet": len(proposals),
+        "correction_evidence.parquet": len(evidence),
+        "review_items.parquet": len(reviews),
+        "pending_reviews.parquet": len(pending_reviews),
+        "review_decisions.parquet": len(decisions),
+        "annotation_changes.json": len(changes),
+    }
+    artifacts = {
+        name: {
+            "sha256": _file_sha256(output_dir / name),
+            "records": count,
+        }
+        for name, count in counts.items()
+    }
+
+    write_json(
+        output_dir / "application_manifest.json",
+        {
+            "schema": "correction-application",
+            "schema_version": 1,
+            "revision": revision,
+            "base_annotations_ref": expected_base_annotations_ref,
+            "viewer_snapshot_id": bundle["snapshot_id"],
+            "decisions_sha256": decisions_sha256,
+            "review_complete": not pending_reviews,
+            "counts": {
+                "accepted_changes": len(changes),
+                "pending_reviews": len(pending_reviews),
+            },
+            "artifacts": artifacts,
+        },
+    )
+
+    return {
+        "revision": revision,
+        "review_complete": not pending_reviews,
+        "accepted_changes": len(changes),
+        "pending_reviews": len(pending_reviews),
+    }
