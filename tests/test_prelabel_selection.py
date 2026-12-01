@@ -20,6 +20,7 @@ from preprocessing.contracts import (
     ReviewItem,
 )
 from preprocessing.export import export_yolo
+from preprocessing.runner import run_provisional_pipeline
 from preprocessing.selection import select_export_images
 from preprocessing.storage import read_records, write_records
 
@@ -348,6 +349,45 @@ class PrelabelSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completion marker"):
             self._select(self.case, prelabel_run, "selection-incomplete")
 
+    def test_provisional_pipeline_exports_prelabel_run(self):
+        case = self.case
+        prelabel_run = self._write_prelabel_run(
+            case, [self._generated_annotation()]
+        )
+        output = case["derived"] / "provisional"
+
+        run_provisional_pipeline(
+            case["root"],
+            case["input_artifacts"],
+            case["mapped_path"],
+            case["taxonomy_path"],
+            output,
+            seed=1,
+            train_fraction=1.0,
+            val_fraction=0.0,
+            test_fraction=0.0,
+            copy_images=True,
+            prelabel_run=prelabel_run,
+        )
+
+        selection_path = output / "01_selection" / "selection.json"
+        effective = list(
+            read_records(
+                selection_path.parent / "annotations_effective.parquet",
+                Annotation,
+            )
+        )
+        exported_label = output / "03_yolo" / "labels" / "image-1.txt"
+
+        self.assertIn("prelabel-ann", {row.annotation_id for row in effective})
+        self.assertTrue(exported_label.is_file())
+        self.assertTrue(
+            any(
+                line.startswith("1 ")
+                for line in exported_label.read_text(encoding="utf-8").splitlines()
+            )
+        )
+        
     def test_rejects_generated_box_outside_original_image_dimensions(self):
         generated = self._generated_annotation(bbox=(90.0, 10.0, 120.0, 40.0))
         prelabel_run = self._write_prelabel_run(self.case, [generated])

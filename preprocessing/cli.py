@@ -3,6 +3,7 @@ import json
 import logging
 import webbrowser
 from pathlib import Path
+
 from .correction_run import (
     apply_correction_cvat_return_review,
     apply_correction_run,
@@ -81,13 +82,11 @@ def main(argv=None):
     provisional.add_argument("--val-fraction", required=True, type=float)
     provisional.add_argument("--test-fraction", required=True, type=float)
     provisional.add_argument("--duplicate-application", type=Path)
-    provisional.add_argument("--duplicate-application", type=Path)
     provisional.add_argument(
         "--prelabel-run",
         type=Path,
         help="Completed prelabel run directory containing artifacts/",
     )
-    provisional.add_argument("--copy-images", action="store_true")
     provisional.add_argument("--copy-images", action="store_true")
     correction_export = commands.add_parser(
         "correction-review-export",

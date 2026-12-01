@@ -8,13 +8,13 @@ from dataclasses import fields
 from pathlib import Path
 
 from .contracts import (
-    Annotation, 
+    Annotation,
     DuplicateDecision,
     GeneratedAnnotation,
-    ImageDecision, 
+    ImageDecision,
     Issue,
     MappingAction,
-    PrelabelImageOutcome
+    PrelabelImageOutcome,
 )
 from .mapping import load_taxonomy
 from .storage import read_records, write_json, write_records
