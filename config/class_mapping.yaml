@@ -1,2 +1,279 @@
 version: 1
-datasets: {}
+datasets:
+  02_brazilian_urban_traffic_dataset_extended:
+    classes:
+      "0":
+        original_name: Car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      "1":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+        reason: User approved all source motorcycle classes as project motorcycle.
+      "2":
+        original_name: Bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+      "3":
+        original_name: Vehicle
+        action: map
+        target_class: truck
+        reason: User approved this source-specific Vehicle class as project truck.
+
+  03_mio_tcd_localization:
+    classes:
+      articulated_truck:
+        original_name: articulated_truck
+        action: map
+        target_class: truck
+        reason: User approved articulated_truck as project truck.
+      bicycle:
+        original_name: bicycle
+        action: map
+        target_class: bicycle
+        reason: User confirmed source boxes include bicycle and cyclist together.
+      bus:
+        original_name: bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+      car:
+        original_name: car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      motorcycle:
+        original_name: motorcycle
+        action: map
+        target_class: motorcycle
+        reason: User approved all source motorcycle classes as project motorcycle.
+      motorized_vehicle:
+        original_name: motorized_vehicle
+        action: ignore
+        reason: User approved this indeterminate catch-all as out of scope.
+      non-motorized_vehicle:
+        original_name: non-motorized_vehicle
+        action: ignore
+        reason: User approved this trailer class as out of scope.
+      pedestrian:
+        original_name: pedestrian
+        action: map
+        target_class: pedestrian
+        reason: Source pedestrian class maps directly to project pedestrian.
+      pickup_truck:
+        original_name: pickup_truck
+        action: map
+        target_class: car
+        reason: User approved pickup_truck as project car.
+      single_unit_truck:
+        original_name: single_unit_truck
+        action: map
+        target_class: truck
+        reason: User approved single_unit_truck as project truck.
+      work_van:
+        original_name: work_van
+        action: map
+        target_class: car
+        reason: User approved work_van as project car.
+
+  04_utuav_a:
+    classes:
+      "0":
+        original_name: motorbike
+        action: map
+        target_class: motorcycle
+        reason: User approved motorbike as project motorcycle.
+      "1":
+        original_name: car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      "2":
+        original_name: bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+
+  06_vehicle_detection_computer_vision_dataset:
+    classes:
+      "0":
+        original_name: bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+      "1":
+        original_name: car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      "2":
+        original_name: microbus
+        action: map
+        target_class: car
+        reason: User approved microbus as project car.
+      "3":
+        original_name: motorbike
+        action: map
+        target_class: motorcycle
+        reason: User approved motorbike as project motorcycle.
+      "4":
+        original_name: pickup-van
+        action: map
+        target_class: car
+        reason: User approved pickup-van as project car.
+      "5":
+        original_name: truck
+        action: map
+        target_class: truck
+        reason: Source truck class maps directly to project truck.
+
+  "07_detecting_ motorcyclists_in_pedestrian_areas":
+    classes:
+      "0":
+        original_name: MMNAP
+        action: map
+        target_class: motorcycle
+        reason: User approved MMNAP as project motorcycle.
+      "1":
+        original_name: MMAP
+        action: map
+        target_class: motorcycle
+        reason: User approved MMAP as project motorcycle.
+      "2":
+        original_name: MNAP
+        action: map
+        target_class: motorcycle
+        reason: User approved MNAP as project motorcycle.
+      "3":
+        original_name: PCP
+        action: map
+        target_class: pedestrian
+        reason: User approved PCP as project pedestrian.
+
+  08_top_view_vehicle_detection:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+        reason: User approved all source motorcycle classes as project motorcycle.
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+        reason: User approved pickup as project car.
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+        reason: Source truck class maps directly to project truck.
+
+  09_medellin_cctv49:
+    classes:
+      "0":
+        original_name: bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+      "1":
+        original_name: car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      "2":
+        original_name: crosswalks
+        action: ignore
+        reason: User designated crosswalks as out-of-scope noise.
+      "3":
+        original_name: motorcycle
+        action: map
+        target_class: motorcycle
+        reason: User approved all source motorcycle classes as project motorcycle.
+      "4":
+        original_name: truck
+        action: map
+        target_class: truck
+        reason: Source truck class maps directly to project truck.
+
+  10_vehicle_detection_8_classes:
+    classes:
+      "0":
+        original_name: auto
+        action: map
+        target_class: car
+        reason: User approved auto as project car.
+      "1":
+        original_name: bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+      "2":
+        original_name: car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      "3":
+        original_name: lcv
+        action: map
+        target_class: truck
+        reason: User approved LCV as project truck.
+      "4":
+        original_name: motorcycle
+        action: map
+        target_class: motorcycle
+        reason: User approved all source motorcycle classes as project motorcycle.
+      "5":
+        original_name: multiaxle
+        action: map
+        target_class: truck
+        reason: User approved multiaxle as project truck.
+      "6":
+        original_name: tractor
+        action: ignore
+        reason: User designated tractor as out-of-scope noise.
+      "7":
+        original_name: truck
+        action: map
+        target_class: truck
+        reason: Source truck class maps directly to project truck.
+
+  14_vehicle_detection_image_dataset:
+    classes:
+      "0":
+        original_name: Bus
+        action: map
+        target_class: bus
+        reason: Source bus class maps directly to project bus.
+      "1":
+        original_name: Car
+        action: map
+        target_class: car
+        reason: Source car class maps directly to project car.
+      "2":
+        original_name: Motorcycle
+        action: map
+        target_class: motorcycle
+        reason: User approved all source motorcycle classes as project motorcycle.
+      "3":
+        original_name: Pickup
+        action: map
+        target_class: car
+        reason: User approved pickup as project car.
+      "4":
+        original_name: Truck
+        action: map
+        target_class: truck
+        reason: Source truck class maps directly to project truck.
