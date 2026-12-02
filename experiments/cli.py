@@ -7,6 +7,7 @@ from .evaluation import run_baseline, verify_run
 from .explainability import explain_cases
 from .inference import capture_predictions
 from .inputs import digest, load_config, read_json, validate_inputs
+from .regional import run_regional_stage
 from .scientific_evaluation import run_scientific_evaluation
 from .training import run_scientific_training
 
@@ -44,14 +45,16 @@ def main(argv=None):
     explain.add_argument("--lime-top-features", type=int, default=8)
     explain.add_argument("--lime-association-iou", type=float, default=0.5)
     partition_datasets = commands.add_parser(
-        "partition-datasets", help="Assign whole datasets to provisional scientific partitions"
+        "partition-datasets",
+        help="Assign whole datasets to provisional scientific partitions",
     )
     partition_datasets.add_argument("--root", required=True)
     partition_datasets.add_argument("--manifest", required=True)
     partition_datasets.add_argument("--assignments", required=True)
     partition_datasets.add_argument("--output", required=True)
     evaluate_fold = commands.add_parser(
-        "evaluate-fold", help="Evaluate the pretrained reference on a Development validation fold"
+        "evaluate-fold",
+        help="Evaluate the pretrained reference on a Development validation fold",
     )
     evaluate_fold.add_argument("--config", required=True)
     evaluate_fold.add_argument("--release", required=True)
@@ -61,7 +64,8 @@ def main(argv=None):
     evaluate_fold.add_argument("--device", required=True)
     evaluate_fold.add_argument("--code-ref", help="Source revision for an installed build")
     train_fold = commands.add_parser(
-        "train-fold", help="Train a model on a Development fold and monitor its validation set"
+        "train-fold",
+        help="Train a model on a Development fold and monitor its validation set",
     )
     train_fold.add_argument("--config", required=True)
     train_fold.add_argument("--release", required=True)
@@ -70,10 +74,31 @@ def main(argv=None):
     train_fold.add_argument("--output", required=True)
     train_fold.add_argument("--device", required=True)
     train_fold.add_argument("--resume", action="store_true")
+    regional = commands.add_parser(
+        "regional-experiment",
+        help="Run one stage of the provisional regional experiment",
+    )
+    regional.add_argument("stage", choices=("development", "train", "regional"))
+    for name in ("config", "partition", "output", "device"):
+        regional.add_argument(f"--{name}", required=True)
+    regional.add_argument("--epochs", type=int)
+    regional.add_argument("--validation")
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "partition-datasets":
+        if args.command == "regional-experiment":
+            print(
+                run_regional_stage(
+                    load_config(args.config),
+                    args.partition,
+                    args.output,
+                    args.stage,
+                    device=args.device,
+                    epochs=args.epochs,
+                    validation=args.validation,
+                )
+            )
+        elif args.command == "partition-datasets":
             print(
                 json.dumps(
                     create_dataset_partitions(
@@ -155,7 +180,14 @@ def main(argv=None):
                 capture_predictions(config, args.split, args.output, device=args.device)
             else:
                 print(run_baseline(config, args.output, device=args.device, code_ref=args.code_ref))
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, CalledProcessError) as error:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        CalledProcessError,
+    ) as error:
         parser.exit(1, f"{error}\n")
 
 
