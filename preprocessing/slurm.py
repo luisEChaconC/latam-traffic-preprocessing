@@ -30,6 +30,15 @@ class SlurmDownload:
 
 
 @dataclass(frozen=True)
+class SlurmPythonEnvironment:
+    venv: str
+    wheelhouse: str
+    pip_zipapp: str
+    base_requirements: str
+    requirements: str
+
+
+@dataclass(frozen=True)
 class SlurmJobRequest:
     argv: tuple[str, ...]
     working_directory: str
@@ -42,6 +51,8 @@ class SlurmJobRequest:
     downloads: tuple[SlurmDownload, ...] = ()
     stage_argv: tuple[str, ...] = ()
     collect_argv: tuple[str, ...] = ()
+    remote_python: str | None = None
+    python_environment: SlurmPythonEnvironment | None = None
 
 
 @dataclass(frozen=True)
@@ -85,7 +96,12 @@ def request_from_dict(value: dict) -> SlurmJobRequest:
         downloads = tuple(
             SlurmDownload(**pair) for pair in _json_list(options.pop("downloads", []), "downloads")
         )
+        environment = options.pop("python_environment", None)
+        if environment is not None:
+            environment = SlurmPythonEnvironment(**environment)
+
         return SlurmJobRequest(
+            python_environment=environment,
             **options, resources=resources, upload_paths=upload_paths,
             uploads=uploads, downloads=downloads,
         )
@@ -201,7 +217,41 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
             raise ValueError("download local_path uses a reserved collection path")
         download_pairs.append((str(remote), str(local), pair.requires_embedded_checksums))
 
+    remote_python = (
+        "python3" if request.remote_python is None
+        else str(_path(request.remote_python, "remote_python", absolute=True))
+    )
+
+    environment = None
+    if request.python_environment is not None:
+        if request.remote_python is None:
+            raise ValueError("python_environment requires an explicit remote_python")
+        environment = {
+            name: str(_path(value, f"python_environment.{name}", absolute=True))
+            for name, value in vars(request.python_environment).items()
+        }
+        venv = PurePosixPath(environment["venv"])
+        if venv.name != ".venv" or request.argv[0] != str(venv / "bin/python"):
+            raise ValueError("argv must start with the absolute shared .venv/bin/python")
+        protected = [
+            venv, venv.parent / ".venv.lock", venv.parent / ".venv-generations",
+            venv.parent / ".cluster-bootstrap",
+            *(PurePosixPath(environment[name])
+              for name in ("wheelhouse", "pip_zipapp", "base_requirements")),
+        ]
+        for path in (package, logs, *targets):
+            if (
+                any(_overlap(path, asset) for asset in protected)
+                or (
+                    path.is_relative_to(venv.parent)
+                    and path.relative_to(venv.parent).parts[0].startswith(".venv-")
+                )
+            ):
+                raise ValueError("job staging overlaps shared Python environment files")
+
     return {
+        "python_environment": environment,
+        "remote_python": remote_python,
         "identity": secrets.token_hex(16),
         "package": str(package),
         "logs": str(logs),
@@ -268,6 +318,22 @@ def _helper(config: dict) -> str:
 
 
 def _readme(config: dict) -> str:
+    environment_note = ""
+    if config["python_environment"] is not None:
+        environment_note = """
+Prepare uses the configured shared .venv, offline wheelhouse and pip zipapp.
+The base and workload files must list every distribution they need, including
+transitive dependencies, as one exact version with SHA-256 hashes per line.
+Existing distributions satisfy requirements by normalized name regardless of
+version. Use the same base profile for every consumer. For this project's cluster
+jobs, run the manual bootstrap (python -m preprocessing.bootstrap_cluster) first
+to verify that the base profile supplies CUDA-enabled PyTorch. Run a workload
+smoke test for binary and application compatibility before submission.
+Adding dependencies stages a complete copy of the active environment. Old
+generations and any interrupted staging directories remain on shared storage.
+Allow space for these copies and coordinate cleanup after jobs have stopped.
+"""
+
     return f"""# Manual Slurm job
 
 Run these commands on the local workstation from this generated directory.
@@ -281,7 +347,7 @@ Run these commands on the local workstation from this generated directory.
 
 Wait for each action to return before starting the next for the same package.
 Use the numeric ID printed by submit. SSH resolves the login from the
-`ucr.cluster` alias. The batch uses QoS `curso-gpu-long`.
+`cluster` alias. The batch uses QoS `curso-gpu-long`.
 Status shows the queue and accounting records. Collection requires accounting
 to confirm that the matching job is terminal. Failed jobs can supply logs.
 
@@ -319,10 +385,13 @@ intact. The collected `sha256.json` describes the resulting copy. Embedded
 digest fields still describe the originals, subject to literal replacement.
 
 The workstation needs Bash, Python 3.10+, OpenSSH and rsync with protected
-arguments. The cluster needs Python 3.10+, rsync and Slurm. A failed upload
-can leave staged files. Retry `prepare` after it has stopped and before
-submitting. Preserve the remote package and its submission record.
-"""
+arguments. The cluster needs Python 3.10+, rsync and Slurm. If its default
+python3 is older, set remote_python in the request to the absolute path
+of a compatible interpreter available on the login node. The helper invokes
+that interpreter directly over SSH. A failed upload can leave staged files.
+Retry `prepare` after it has stopped and before submitting. Preserve the
+remote package and its submission record.
+{environment_note}"""
 
 
 def prepare_slurm_job(request: SlurmJobRequest, package_dir: Path) -> SlurmJobPackage:
