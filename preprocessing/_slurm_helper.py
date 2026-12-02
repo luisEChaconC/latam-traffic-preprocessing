@@ -1,5 +1,6 @@
 import base64
 import csv
+import filecmp
 import hashlib
 import io
 import json
@@ -243,6 +244,211 @@ def create_copy(pairs, root, username):
     return manifest_digest
 
 
+PROFILE_LINE = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9._-]*)==[A-Za-z0-9.!+_-]+"
+    r"(?:\s+--hash=sha256:[0-9a-fA-F]{64})+"
+)
+PYTHON_INFO = """
+import importlib.metadata, json, os, platform, sys, sysconfig
+distributions = list(importlib.metadata.distributions())
+owners = {}
+collision = None
+if sys.prefix != sys.base_prefix:
+    for index, distribution in enumerate(distributions):
+        for record in distribution.files or ():
+            path = os.path.normpath(distribution.locate_file(record))
+            if owners.setdefault(path, index) != index:
+                collision = path
+                break
+        if collision:
+            break
+print(json.dumps({
+    "abi": [sys.implementation.name, list(sys.version_info[:2]),
+            sysconfig.get_config_var("SOABI"), sysconfig.get_platform(),
+            platform.libc_ver()],
+    "version": sys.version,
+    "prefix": sys.prefix,
+    "collision": collision,
+    "libraries": sorted({sysconfig.get_path(k) for k in ("purelib", "platlib")}),
+    "distributions": [d.metadata["Name"] for d in distributions
+                      if isinstance(d.metadata["Name"], str)],
+}))
+"""
+
+
+def distribution_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def environment_profile(path):
+    data = read_bytes(path)
+    requirements = {}
+    for raw in data.decode("utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = PROFILE_LINE.fullmatch(line)
+        if match is None:
+            raise JobError("environment profile requires one pinned, hashed wheel per line")
+        name = distribution_name(match[1])
+        if name in requirements:
+            raise JobError(f"duplicate distribution in environment profile: {name}")
+        requirements[name] = line
+    return requirements, hashlib.sha256(data).hexdigest()
+
+
+def stabilize_entry_points(generation, venv, libraries):
+    rewritten = {}
+    for script in (generation / "bin").iterdir():
+        if script.is_symlink() or not script.is_file():
+            continue
+        data = script.read_bytes()
+        if b"\x00" not in data and os.fsencode(generation) in data:
+            data = data.replace(os.fsencode(generation), os.fsencode(venv))
+            script.write_bytes(data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
+            rewritten[script] = ("sha256=" + digest.decode("ascii"), str(len(data)))
+
+    for library in libraries:
+        for record in Path(library).glob("*.dist-info/RECORD"):
+            with record.open(encoding="utf-8", newline="") as stream:
+                rows = list(csv.reader(stream, strict=True))
+            changed = False
+            for row in rows:
+                if len(row) != 3:
+                    raise JobError("invalid wheel RECORD row")
+                path = Path(os.path.normpath(record.parent.parent / row[0]))
+                if path in rewritten:
+                    row[1:] = rewritten[path]
+                    changed = True
+            if changed:
+                with record.open("w", encoding="utf-8", newline="") as stream:
+                    csv.writer(stream).writerows(rows)
+
+
+def prepare_environment(job):
+    config = job.config["python_environment"]
+    if config is None:
+        return
+
+    import fcntl
+
+    venv = Path(config["venv"])
+    mkdir(venv.parent)
+    lock = venv.parent / ".venv.lock"
+    with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        prepare_locked_environment(job, config, venv)
+
+
+def prepare_locked_environment(job, config, venv):
+    base, base_digest = environment_profile(Path(config["base_requirements"]))
+    profile, profile_digest = environment_profile(Path(config["requirements"]))
+    require_kind(Path(config["wheelhouse"]), directory=True)
+    require_kind(Path(config["pip_zipapp"]), directory=False)
+
+    def run(argv, *, capture=False, **options):
+        result = job.command(argv, show=not capture, **options)
+        if result.returncode:
+            raise JobError("shared Python environment command failed")
+        return json.loads(result.stdout) if capture else None
+
+    interpreter = job.config["remote_python"]
+    requested = run([interpreter, "-I", "-S", "-c", PYTHON_INFO], capture=True)
+    generations = venv.parent / ".venv-generations"
+    mkdir(generations)
+    current = None
+    installed = set()
+    if os.path.lexists(venv):
+        if not venv.is_symlink():
+            raise JobError("shared .venv must be managed by this helper")
+        current = venv.resolve(strict=True)
+        if current.parent != generations:
+            raise JobError("shared .venv points outside its generation directory")
+        previous = json.loads(read_bytes(current / ".latam-environment.json"))
+        if not isinstance(previous, dict) or previous.get("base_sha256") != base_digest:
+            raise JobError("shared .venv was created with a different base profile")
+        actual = run([str(current / "bin/python"), "-I", "-c", PYTHON_INFO], capture=True)
+        if actual["abi"] != requested["abi"] or previous.get("abi") != actual["abi"]:
+            raise JobError("shared .venv Python ABI does not match remote_python")
+        if actual["collision"]:
+            raise JobError("shared .venv has overlapping wheel files")
+        if Path(actual["prefix"]) != current:
+            raise JobError("shared .venv interpreter has an unexpected prefix")
+        installed = {distribution_name(name) for name in actual["distributions"]}
+
+    requirements = profile | base
+    missing = {name: line for name, line in requirements.items() if name not in installed}
+    provenance = {
+        "interpreter": interpreter,
+        "abi": requested["abi"],
+        "base_sha256": base_digest,
+        "requirements_sha256": profile_digest,
+        "installed_this_prepare": sorted(missing),
+    }
+    if current is None or missing:
+        generation = Path(tempfile.mkdtemp(prefix="env-", dir=generations))
+        link = venv.parent / f".venv-{generation.name}"
+        try:
+            python = generation / "bin/python"
+            if current is None:
+                run([interpreter, "-I", "-m", "venv", "--without-pip", str(generation)])
+            else:
+                shutil.copytree(current, generation, symlinks=True, dirs_exist_ok=True)
+            if missing:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", dir=job.control, encoding="utf-8"
+                ) as req:
+                    req.write("\n".join(missing.values()) + "\n")
+                    req.flush()
+                    run([
+                        str(python), "-I", config["pip_zipapp"], "--isolated",
+                        "--disable-pip-version-check", "install", "--no-index", "--no-deps",
+                        "--only-binary=:all:", "--no-cache-dir", "--no-compile", "--require-hashes",
+                        "--find-links", config["wheelhouse"], "-r", req.name,
+                    ], env=os.environ | {"PIP_CONFIG_FILE": os.devnull})
+
+            if current is not None:
+                for source in current.rglob("*"):
+                    target = generation / source.relative_to(current)
+                    if source.is_symlink():
+                        unchanged = target.is_symlink() and target.readlink() == source.readlink()
+                    elif source.is_file() and source.suffix != ".pyc":
+                        unchanged = (
+                            not target.is_symlink() and target.is_file()
+                            and filecmp.cmp(source, target, shallow=False)
+                        )
+                    else:
+                        continue
+                    if not unchanged:
+                        raise JobError(f"wheel overwrites existing environment file: {source.name}")
+
+            actual = run([str(python), "-I", "-c", PYTHON_INFO], capture=True)
+            names = {distribution_name(name) for name in actual["distributions"]}
+            if actual["collision"]:
+                raise JobError(f"wheels share an environment file: {actual['collision']}")
+            if (
+                actual["abi"] != requested["abi"] or Path(actual["prefix"]) != generation
+                or not (installed | requirements.keys()) <= names
+            ):
+                raise JobError("prepared .venv failed ABI or distribution validation")
+
+            stabilize_entry_points(generation, venv, actual["libraries"])
+            provenance["version"] = actual["version"]
+            (generation / ".latam-environment.json").write_text(json.dumps(provenance) + "\n")
+            link.symlink_to(generation, target_is_directory=True)
+            link.replace(venv)
+        finally:
+            link.unlink(missing_ok=True)
+            if not venv.is_symlink() or venv.readlink() != generation:
+                shutil.rmtree(generation)
+        current = generation
+
+    provenance["version"] = actual["version"]
+    provenance["generation"] = str(current)
+    (job.control / "python-environment.json").write_text(json.dumps(provenance) + "\n")
+
+
 class RemoteJob:
     def __init__(self, config):
         self.config = config
@@ -317,6 +523,7 @@ class RemoteJob:
     def stage_end(self):
         require_kind(self.package / "job.sbatch", directory=False)
         self.hook("stage_argv")
+        prepare_environment(self)
         (self.control / "ready").touch()
 
     def submit(self):

@@ -30,6 +30,15 @@ class SlurmDownload:
 
 
 @dataclass(frozen=True)
+class SlurmPythonEnvironment:
+    venv: str
+    wheelhouse: str
+    pip_zipapp: str
+    base_requirements: str
+    requirements: str
+
+
+@dataclass(frozen=True)
 class SlurmJobRequest:
     argv: tuple[str, ...]
     working_directory: str
@@ -43,6 +52,7 @@ class SlurmJobRequest:
     stage_argv: tuple[str, ...] = ()
     collect_argv: tuple[str, ...] = ()
     remote_python: str | None = None
+    python_environment: SlurmPythonEnvironment | None = None
 
 
 @dataclass(frozen=True)
@@ -86,7 +96,12 @@ def request_from_dict(value: dict) -> SlurmJobRequest:
         downloads = tuple(
             SlurmDownload(**pair) for pair in _json_list(options.pop("downloads", []), "downloads")
         )
+        environment = options.pop("python_environment", None)
+        if environment is not None:
+            environment = SlurmPythonEnvironment(**environment)
+
         return SlurmJobRequest(
+            python_environment=environment,
             **options, resources=resources, upload_paths=upload_paths,
             uploads=uploads, downloads=downloads,
         )
@@ -207,7 +222,22 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
         else str(_path(request.remote_python, "remote_python", absolute=True))
     )
 
+    environment = None
+    if request.python_environment is not None:
+        if request.remote_python is None:
+            raise ValueError("python_environment requires an explicit remote_python")
+        environment = {
+            name: str(_path(value, f"python_environment.{name}", absolute=True))
+            for name, value in vars(request.python_environment).items()
+        }
+        venv = PurePosixPath(environment["venv"])
+        if venv.name != ".venv" or request.argv[0] != str(venv / "bin/python"):
+            raise ValueError("argv must start with the absolute shared .venv/bin/python")
+        if any(_overlap(venv.parent, path) for path in (package, logs, *targets)):
+            raise ValueError("use a dedicated shared environment directory outside job staging")
+
     return {
+        "python_environment": environment,
         "remote_python": remote_python,
         "identity": secrets.token_hex(16),
         "package": str(package),
@@ -275,6 +305,21 @@ def _helper(config: dict) -> str:
 
 
 def _readme(config: dict) -> str:
+    environment_note = ""
+    if config["python_environment"] is not None:
+        environment_note = """
+Prepare uses the configured shared .venv, offline wheelhouse and pip zipapp.
+The base and workload files must list every distribution they need, including
+transitive dependencies, as one exact version with SHA-256 hashes per line.
+Existing distributions satisfy requirements by normalized name regardless of
+version. Use the same base profile for every consumer. For this project's UCR
+jobs, that profile must contain the agreed CUDA-enabled stack. Run a workload
+smoke test for binary and application compatibility before submission.
+Adding dependencies stages a complete copy of the active environment. Old
+generations and any interrupted staging directories remain on shared storage.
+Allow space for these copies and coordinate cleanup after jobs have stopped.
+"""
+
     return f"""# Manual Slurm job
 
 Run these commands on the local workstation from this generated directory.
@@ -329,9 +374,10 @@ The workstation needs Bash, Python 3.10+, OpenSSH and rsync with protected
 arguments. The cluster needs Python 3.10+, rsync and Slurm. If its default
 python3 is older, set remote_python in the request to the absolute path
 of a compatible interpreter available on the login node. The helper invokes
-that interpreter directly over SSH. A failed upload can leave staged files. Retry `prepare` after it has stopped and before
-submitting. Preserve the remote package and its submission record.
-"""
+that interpreter directly over SSH. A failed upload can leave staged files.
+Retry `prepare` after it has stopped and before submitting. Preserve the
+remote package and its submission record.
+{environment_note}"""
 
 
 def prepare_slurm_job(request: SlurmJobRequest, package_dir: Path) -> SlurmJobPackage:
