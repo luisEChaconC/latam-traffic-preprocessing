@@ -42,6 +42,7 @@ class SlurmJobRequest:
     downloads: tuple[SlurmDownload, ...] = ()
     stage_argv: tuple[str, ...] = ()
     collect_argv: tuple[str, ...] = ()
+    remote_python: str | None = None
 
 
 @dataclass(frozen=True)
@@ -201,7 +202,13 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
             raise ValueError("download local_path uses a reserved collection path")
         download_pairs.append((str(remote), str(local), pair.requires_embedded_checksums))
 
+    remote_python = (
+        "python3" if request.remote_python is None
+        else str(_path(request.remote_python, "remote_python", absolute=True))
+    )
+
     return {
+        "remote_python": remote_python,
         "identity": secrets.token_hex(16),
         "package": str(package),
         "logs": str(logs),
@@ -319,8 +326,10 @@ intact. The collected `sha256.json` describes the resulting copy. Embedded
 digest fields still describe the originals, subject to literal replacement.
 
 The workstation needs Bash, Python 3.10+, OpenSSH and rsync with protected
-arguments. The cluster needs Python 3.10+, rsync and Slurm. A failed upload
-can leave staged files. Retry `prepare` after it has stopped and before
+arguments. The cluster needs Python 3.10+, rsync and Slurm. If its default
+python3 is older, set remote_python in the request to the absolute path
+of a compatible interpreter available on the login node. The helper invokes
+that interpreter directly over SSH. A failed upload can leave staged files. Retry `prepare` after it has stopped and before
 submitting. Preserve the remote package and its submission record.
 """
 

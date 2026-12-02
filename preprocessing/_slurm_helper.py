@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -480,9 +481,10 @@ def remote_entry(config, action, args):
 
 def remote(runtime, config, action, *args):
     source = runtime + f"\nremote_entry({config!r}, {action!r}, {args!r})\n"
+    command = f"exec {shlex.quote(config['remote_python'])} -I -S -"
     try:
         result = subprocess.run(
-            ["ssh", "-T", HOST, "python3 -"], input=source.encode("utf-8"),
+            ["ssh", "-T", HOST, command], input=source.encode("utf-8"),
             capture_output=True, check=False,
         )
     except OSError:
