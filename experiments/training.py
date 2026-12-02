@@ -218,6 +218,17 @@ def _dataset_names(release_path):
     return export, data_path, names
 
 
+def _release_reference_identity(release_path, reference_name):
+    release = _json_value(release_path)
+    reference = release[reference_name]
+    artifact_path = (Path(release_path).parent / reference["path"]).resolve(strict=True)
+    artifact_sha256 = _sha256(artifact_path)
+    if artifact_sha256 != reference["sha256"]:
+        raise ValueError(f"Scientific {reference_name} digest disagrees with the release")
+
+    return str(artifact_path), artifact_sha256
+
+
 def _fold_files(run_dir, fold, data_path, names):
     training_list = run_dir / "training_images.txt"
     validation_list = run_dir / "validation_images.txt"
@@ -363,7 +374,18 @@ def _status(run_dir, status, *, error=None, last_checkpoint=None):
     _write_json(run_dir / "status.json", value)
 
 
-def _verify_resume(run_dir, config, fold, device):
+def _verify_resume(
+    run_dir,
+    config,
+    fold,
+    device,
+    configuration_path,
+    configuration_sha256,
+    dataset_export_path,
+    dataset_export_sha256,
+    fold_index_path,
+    fold_index_sha256,
+):
     if not run_dir.is_dir() or (run_dir / "complete.json").exists():
         raise ValueError("Resume requires an existing incomplete training run")
     if _json_value(run_dir / "training_config.json") != config:
@@ -376,6 +398,12 @@ def _verify_resume(run_dir, config, fold, device):
         or provenance.get("fold_index") != fold.fold_index
         or provenance.get("device") != device
         or provenance.get("initial_checkpoint_sha256") != config["initial_checkpoint_sha256"]
+        or provenance.get("configuration_path") != configuration_path
+        or provenance.get("configuration_sha256") != configuration_sha256
+        or provenance.get("dataset_export_path") != dataset_export_path
+        or provenance.get("dataset_export_sha256") != dataset_export_sha256
+        or provenance.get("fold_index_path") != fold_index_path
+        or provenance.get("fold_index_sha256") != fold_index_sha256
     ):
         raise ValueError("Resume release, fold, device, or initial checkpoint differs")
 
@@ -402,6 +430,8 @@ def run_scientific_training(
     release_path,
     release_sha256,
     fold_index,
+    configuration_path=None,
+    configuration_sha256=None,
     device="cpu",
     allow_candidate=False,
     resume=False,
@@ -423,6 +453,8 @@ def run_scientific_training(
             release_path=release_path,
             release_sha256=release_sha256,
             fold_index=fold_index,
+            configuration_path=configuration_path,
+            configuration_sha256=configuration_sha256,
             device=device,
             allow_candidate=allow_candidate,
             resume=resume,
@@ -448,6 +480,8 @@ def _run_scientific_training(
     release_path,
     release_sha256,
     fold_index,
+    configuration_path,
+    configuration_sha256,
     device="cpu",
     allow_candidate=False,
     resume=False,
@@ -459,6 +493,15 @@ def _run_scientific_training(
     if type(allow_candidate) is not bool or type(resume) is not bool:
         raise ValueError("allow_candidate and resume must be Boolean")
 
+    if (configuration_path is None) != (configuration_sha256 is None):
+        raise ValueError("configuration_path and configuration_sha256 must be provided together")
+    if configuration_path is not None:
+        configuration_path = str(Path(configuration_path).resolve(strict=True))
+        if _sha256(configuration_path) != configuration_sha256:
+            raise ValueError("Training configuration digest does not match the JSON file")
+        if _json_value(configuration_path) != config:
+            raise ValueError("Training configuration values disagree with the JSON file")
+
     checkpoint = Path(config["initial_checkpoint"]).resolve(strict=True)
     if _sha256(checkpoint) != config["initial_checkpoint_sha256"]:
         raise ValueError("Initial checkpoint digest does not match the training configuration")
@@ -467,6 +510,12 @@ def _run_scientific_training(
         expected_release_sha256=release_sha256,
         fold_index=fold_index,
         allow_candidate=allow_candidate,
+    )
+    dataset_export_path, dataset_export_sha256 = _release_reference_identity(
+        fold.release_path, "dataset_export_ref"
+    )
+    fold_index_path, fold_index_sha256 = _release_reference_identity(
+        fold.release_path, "assignments_ref"
     )
     runtime = _runtime()
     run_dir = Path(output_dir).resolve()
@@ -478,7 +527,18 @@ def _run_scientific_training(
         raise ValueError("Training outputs must stay outside the pinned dataset release")
 
     if resume:
-        resume_checkpoint = _verify_resume(run_dir, config, fold, device)
+        resume_checkpoint = _verify_resume(
+            run_dir,
+            config,
+            fold,
+            device,
+            configuration_path,
+            configuration_sha256,
+            dataset_export_path,
+            dataset_export_sha256,
+            fold_index_path,
+            fold_index_sha256,
+        )
         provenance = _json_value(run_dir / "provenance.json")
         if provenance.get("runtime") != runtime:
             raise ValueError("Resume runtime or code revision differs from the original run")
@@ -488,7 +548,7 @@ def _run_scientific_training(
         active_run["owned"] = True
         start_checkpoint = resume_checkpoint
     else:
-        export, source_data_path, names = _dataset_names(fold.release_path)
+        _, source_data_path, names = _dataset_names(fold.release_path)
         run_dir.mkdir(parents=True, exist_ok=False)
         active_run["owned"] = True
         try:
@@ -501,7 +561,10 @@ def _run_scientific_training(
                 "release_path": fold.release_path,
                 "release_sha256": fold.release_sha256,
                 "fold_index": fold.fold_index,
-                "dataset_export_sha256": export["outputs"]["data.yaml"]["sha256"],
+                "dataset_export_path": dataset_export_path,
+                "dataset_export_sha256": dataset_export_sha256,
+                "fold_index_path": fold_index_path,
+                "fold_index_sha256": fold_index_sha256,
                 "initial_checkpoint_path": str(checkpoint),
                 "initial_checkpoint_sha256": config["initial_checkpoint_sha256"],
                 "checkpoint_source": config["checkpoint_source"],
@@ -509,12 +572,19 @@ def _run_scientific_training(
                 "checkpoint_license": config["checkpoint_license"],
                 "architecture": config["architecture"],
                 "configuration": config,
+                "configuration_path": configuration_path,
+                "configuration_sha256": configuration_sha256,
                 "device": device,
                 "runtime": runtime,
             }
             _write_json(run_dir / "training_config.json", config)
             _write_json(run_dir / "provenance.json", provenance)
 
+            if (
+                configuration_path is not None
+                and _sha256(configuration_path) != configuration_sha256
+            ):
+                raise ValueError("Training configuration changed before training")
             if _sha256(checkpoint) != config["initial_checkpoint_sha256"]:
                 raise ValueError("Initial checkpoint changed before training")
             if threading.current_thread() is not threading.main_thread():
