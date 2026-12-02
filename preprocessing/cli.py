@@ -19,6 +19,7 @@ from .duplicate_preferences import apply_exact_duplicate_selections
 from .duplicate_review import export_duplicate_review
 from .runner import run_inventory, run_prelabel, run_provisional_pipeline
 from .scene_review_application import apply_scene_review
+from .scene_slurm import prepare_scene_slurm_job
 from .scenes import extract_scene_features, run_scene_grouping
 from .slurm import prepare_slurm_job, request_from_dict
 from .viewers.scene_review_viewer.scene_review_viewer import export_scene_review
@@ -247,6 +248,12 @@ def main(argv=None):
     )
     slurm_package.add_argument("--request", required=True, type=Path)
     slurm_package.add_argument("--output", required=True, type=Path)
+    scene_slurm_package = commands.add_parser(
+        "scene-slurm-package",
+        help="Generate a scene job package using the shared Python environment",
+    )
+    scene_slurm_package.add_argument("--request", required=True, type=Path)
+    scene_slurm_package.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
@@ -444,6 +451,15 @@ def main(argv=None):
         elif args.command == "slurm-package":
             request = request_from_dict(json.loads(args.request.read_text(encoding="utf-8")))
             package = prepare_slurm_job(request, args.output)
+            result = {
+                "directory": str(package.directory),
+                "batch_script": str(package.batch_script),
+                "helper_script": str(package.helper_script),
+                "readme": str(package.readme),
+            }
+        elif args.command == "scene-slurm-package":
+            request = request_from_dict(json.loads(args.request.read_text(encoding="utf-8")))
+            package = prepare_scene_slurm_job(request, args.output)
             result = {
                 "directory": str(package.directory),
                 "batch_script": str(package.batch_script),
