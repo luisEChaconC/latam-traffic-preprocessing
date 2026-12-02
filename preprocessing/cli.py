@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import os
 import webbrowser
 from pathlib import Path
 
@@ -56,7 +57,11 @@ def main(argv=None):
     prelabel = commands.add_parser(
         "prelabel", help="Generate prelabels for configured datasets"
     )
-    for name in (
+    prelabel_slurm = commands.add_parser(
+        "prelabel-slurm",
+        help="Generate prelabels under the current shared Slurm job output directory",
+    )
+    prelabel_fields = (
         "root",
         "sources",
         "images",
@@ -65,16 +70,18 @@ def main(argv=None):
         "mapping-rules",
         "model-mapping",
         "checkpoint",
-        "output",
-    ):
-        prelabel.add_argument(f"--{name}", required=True, type=Path)
+    )
+    for command in (prelabel, prelabel_slurm):
+        for name in prelabel_fields:
+            command.add_argument(f"--{name}", required=True, type=Path)
+        command.add_argument("--device", default="cpu" if command is prelabel else "cuda")
+        command.add_argument("--imgsz", type=int, default=1280)
+        command.add_argument("--confidence", type=float, default=0.50)
+        command.add_argument("--nms-iou", type=float, default=0.50)
+        command.add_argument("--batch-size", type=int, default=16)
+        command.add_argument("--limit-per-dataset", type=int, default=1000)
+    prelabel.add_argument("--output", required=True, type=Path)
     prelabel.add_argument("--resume", action="store_true")
-    prelabel.add_argument("--device", default="cpu")
-    prelabel.add_argument("--imgsz", type=int, default=1280)
-    prelabel.add_argument("--confidence", type=float, default=0.50)
-    prelabel.add_argument("--nms-iou", type=float, default=0.50)
-    prelabel.add_argument("--batch-size", type=int, default=16)
-    prelabel.add_argument("--limit-per-dataset", type=int, default=1000)
     provisional = commands.add_parser(
         "provisional", help="Select, assign saved random splits and export a provisional dataset"
     )
@@ -275,7 +282,17 @@ def main(argv=None):
                 max_phash_distance=args.phash_distance,
                 max_candidates=args.max_candidates,
             )
-        elif args.command == "prelabel":
+        elif args.command in {"prelabel", "prelabel-slurm"}:
+            if args.command == "prelabel":
+                output = args.output
+                resume = args.resume
+            else:
+                job_output = os.environ.get("LATAM_JOB_OUTPUT")
+                if not job_output:
+                    parser.error("prelabel-slurm requires LATAM_JOB_OUTPUT")
+                output = Path(job_output) / "prelabel"
+                resume = False
+
             result = run_prelabel(
                 args.root,
                 args.sources,
@@ -285,8 +302,8 @@ def main(argv=None):
                 args.mapping_rules,
                 args.model_mapping,
                 args.checkpoint,
-                args.output,
-                resume=args.resume,
+                output,
+                resume=resume,
                 device=args.device,
                 imgsz=args.imgsz,
                 confidence=args.confidence,

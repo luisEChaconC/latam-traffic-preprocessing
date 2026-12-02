@@ -11,6 +11,7 @@ dependencies = ["PyYAML>=6.0", "pyarrow>=26.0.0,<27", "Pillow>=10.0", "ImageHash
 
 [project.scripts]
 latam-preprocess = "preprocessing.cli:main"
+latam-prelabel-slurm-package = "preprocessing.prelabel_slurm:main"
 latam-experiment = "experiments.cli:main"
 
 [project.optional-dependencies]
