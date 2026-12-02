@@ -21,15 +21,15 @@ DEFAULT_PYTHON = (
     "python-3.11.9-kywavjjrdbq6lvo42rijiatpn5ytkfwo/bin/python3"
 )
 SOURCE = Path(__file__).parent
-RESPONSE = b"LATAM_UCR_INIT_V1 "
+RESPONSE = b"LATAM_CLUSTER_INIT_V1 "
 REMOTE_WRAPPER = r"""
 import base64, contextlib, io, json, os, sys, traceback
-prefix = b"LATAM_UCR_INIT_V1 "
+prefix = b"LATAM_CLUSTER_INIT_V1 "
 stdout, stderr = io.StringIO(), io.StringIO()
 status = 0
 try:
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-        exec(compile(sys.stdin.read(), "<ucr-initializer>", "exec"), globals())
+        exec(compile(sys.stdin.read(), "<cluster-initializer>", "exec"), globals())
 except SystemExit as error:
     status = error.code if type(error.code) is int else (0 if error.code is None else 1)
 except BaseException:
@@ -39,7 +39,7 @@ username = os.environb.get(b"USER")
 if not username or username in b"[REDACTED_USER]":
     status, internal, out, err = 1, b"", b"", b"remote USER could not be verified"
 else:
-    internal = globals().get("__ucr_internal_response__", b"")
+    internal = globals().get("__cluster_internal_response__", b"")
     if isinstance(internal, str):
         internal = internal.encode("utf-8")
     if not isinstance(internal, bytes):
@@ -173,10 +173,10 @@ def initialize(args):
 
     modules = {
         f"preprocessing/{name}": (SOURCE / name).read_bytes()
-        for name in ("__init__.py", "_slurm_helper.py", "bootstrap_ucr.py")
+        for name in ("__init__.py", "_slurm_helper.py", "bootstrap_cluster.py")
     }
     modules["__main__.py"] = (
-        b"from preprocessing.bootstrap_ucr import main\nraise SystemExit(main())\n"
+        b"from preprocessing.bootstrap_cluster import main\nraise SystemExit(main())\n"
     )
     with tempfile.TemporaryDirectory() as scratch:
         bundle = Path(scratch) / "bootstrap.pyz"
@@ -190,7 +190,7 @@ import pwd
 root = Path({args.shared_root!r} or
             (Path("/scratch/global") / pwd.getpwuid(os.getuid()).pw_name / "latam-traffic"))
 mkdir(root)
-storage = root / ".ucr-bootstrap"
+storage = root / ".cluster-bootstrap"
 assets = storage / "assets" / {identity!r}
 code = storage / "code" / {code_hash!r}
 objects = storage / "objects"
@@ -203,7 +203,7 @@ for path in (*[objects / name for name in {sorted(set(hashes.values()))!r}],
     mode = checked_path(path, missing=True)
     if mode is not None and not stat.S_ISREG(mode):
         raise JobError("expected a regular file in bootstrap storage")
-__ucr_internal_response__ = json.dumps(
+__cluster_internal_response__ = json.dumps(
     [str(root), str(assets), str(code), str(objects)]
 )
 """
@@ -251,7 +251,7 @@ with contextlib.redirect_stdout(config):
     except SystemExit as error:
         if error.code:
             raise
-__ucr_internal_response__ = json.dumps(json.loads(config.getvalue()), indent=2) + chr(10)
+__cluster_internal_response__ = json.dumps(json.loads(config.getvalue()), indent=2) + chr(10)
 """
     status, internal, stdout, stderr = send_python(args.python, helper + verify)
     sys.stderr.buffer.write(stderr)
@@ -262,7 +262,7 @@ __ucr_internal_response__ = json.dumps(json.loads(config.getvalue()), indent=2) 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Download a locked CUDA wheelhouse and bootstrap the shared UCR environment.",
+        description="Download a locked CUDA wheelhouse and bootstrap the shared cluster environment.",
         epilog=(
             'Use a JSON lock with keys "pip" and "wheels". Each entry has "url" and "sha256". '
             'Include a single compatible wheel for every pinned distribution, including transitive '
@@ -271,9 +271,9 @@ def main(argv=None):
     )
     parser.add_argument("--lock", type=Path, required=True, help="Trusted CUDA artifact lock")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    parser.add_argument("--cache", type=Path, default=cache / "latam-traffic/ucr")
-    parser.add_argument("--python", default=DEFAULT_PYTHON, help="Absolute UCR interpreter path")
-    parser.add_argument("--shared-root", help="Default: /scratch/global/<UCR user>/latam-traffic")
+    parser.add_argument("--cache", type=Path, default=cache / "latam-traffic/cluster")
+    parser.add_argument("--python", default=DEFAULT_PYTHON, help="Absolute cluster interpreter path")
+    parser.add_argument("--shared-root", help="Default: /scratch/global/<cluster user>/latam-traffic")
     parser.add_argument("--min-free-gib", type=int, default=10)
     args = parser.parse_args(argv)
 
@@ -291,7 +291,7 @@ def main(argv=None):
     try:
         initialize(args)
     except (JobError, OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"UCR initialization: {error}", file=sys.stderr)
+        print(f"cluster initialization: {error}", file=sys.stderr)
         return 1
     return 0
 

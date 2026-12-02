@@ -16,7 +16,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-HOST = "ucr.cluster"
+HOST = "cluster"
 MANIFEST = "sha256.json"
 REPLACEMENT = b"[REDACTED_USER]"
 RESPONSE = b"LATAM_SLURM_RESPONSE_V1 "

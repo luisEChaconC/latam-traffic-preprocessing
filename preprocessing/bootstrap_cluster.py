@@ -31,7 +31,7 @@ print(f"Imported PyTorch {torch.__version__} (built for CUDA {cuda}).")
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Prepare the shared UCR Python environment from a staged CUDA wheelhouse.",
+        description="Prepare the shared cluster Python environment from a staged CUDA wheelhouse.",
         epilog=(
             "The command creates the project directory if needed. "
             "Stage cuda-base.txt, wheelhouse/ and pip.pyz there before installing. "
@@ -40,7 +40,7 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
-        "--python", required=True, type=Path, help="Absolute path to UCR Python 3.11 or newer",
+        "--python", required=True, type=Path, help="Absolute path to cluster Python 3.11 or newer",
     )
     parser.add_argument(
         "--shared-root", type=Path,
@@ -81,12 +81,12 @@ def main(argv=None):
     }
     job_options = {"remote_python": str(args.python), "python_environment": environment}
     job = RemoteJob(job_options | {
-        "package": str(root / ".ucr-bootstrap"),
-        "logs": str(root / ".ucr-bootstrap/logs"),
+        "package": str(root / ".cluster-bootstrap"),
+        "logs": str(root / ".cluster-bootstrap/logs"),
     })
     username = os.environb.get(b"USER")
     if not username or username in b"[REDACTED_USER]":
-        print("UCR bootstrap: remote USER could not be verified", file=sys.stderr)
+        print("cluster bootstrap: remote USER could not be verified", file=sys.stderr)
         return 1
 
     try:
@@ -114,7 +114,7 @@ def main(argv=None):
         diagnostics = redact(job.stdout + job.stderr, username)
         sys.stderr.write(diagnostics.decode("utf-8", errors="replace"))
         message = redact(os.fsencode(str(error)), username).decode("utf-8", errors="replace")
-        print(f"UCR bootstrap: {message}", file=sys.stderr)
+        print(f"cluster bootstrap: {message}", file=sys.stderr)
         return 1
 
     diagnostics = redact(job.stderr + job.stdout, username)

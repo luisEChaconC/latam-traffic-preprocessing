@@ -235,7 +235,7 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
             raise ValueError("argv must start with the absolute shared .venv/bin/python")
         protected = [
             venv, venv.parent / ".venv.lock", venv.parent / ".venv-generations",
-            venv.parent / ".ucr-bootstrap",
+            venv.parent / ".cluster-bootstrap",
             *(PurePosixPath(environment[name])
               for name in ("wheelhouse", "pip_zipapp", "base_requirements")),
         ]
@@ -325,8 +325,8 @@ Prepare uses the configured shared .venv, offline wheelhouse and pip zipapp.
 The base and workload files must list every distribution they need, including
 transitive dependencies, as one exact version with SHA-256 hashes per line.
 Existing distributions satisfy requirements by normalized name regardless of
-version. Use the same base profile for every consumer. For this project's UCR
-jobs, run the manual bootstrap (python -m preprocessing.bootstrap_ucr) first
+version. Use the same base profile for every consumer. For this project's cluster
+jobs, run the manual bootstrap (python -m preprocessing.bootstrap_cluster) first
 to verify that the base profile supplies CUDA-enabled PyTorch. Run a workload
 smoke test for binary and application compatibility before submission.
 Adding dependencies stages a complete copy of the active environment. Old
@@ -347,7 +347,7 @@ Run these commands on the local workstation from this generated directory.
 
 Wait for each action to return before starting the next for the same package.
 Use the numeric ID printed by submit. SSH resolves the login from the
-`ucr.cluster` alias. The batch uses QoS `curso-gpu-long`.
+`cluster` alias. The batch uses QoS `curso-gpu-long`.
 Status shows the queue and accounting records. Collection requires accounting
 to confirm that the matching job is terminal. Failed jobs can supply logs.
 
