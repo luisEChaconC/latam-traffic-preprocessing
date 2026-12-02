@@ -2,6 +2,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image
@@ -22,7 +23,7 @@ from preprocessing.contracts import (
 from preprocessing.export import export_yolo
 from preprocessing.runner import run_provisional_pipeline
 from preprocessing.selection import select_export_images
-from preprocessing.storage import read_records, write_records
+from preprocessing.storage import read_records, write_json, write_records
 
 
 class PrelabelSelectionTests(unittest.TestCase):
@@ -164,6 +165,38 @@ class PrelabelSelectionTests(unittest.TestCase):
             "taxonomy_path": taxonomy_path,
             "input_artifacts": input_artifacts,
         }
+
+    def _write_correction_application(self, case, *, review_complete=True):
+        application = case["derived"] / "correction-application"
+        application.mkdir()
+        base_annotations = list(read_records(case["mapped_path"], Annotation))
+        effective_annotations = [
+            replace(annotation, target_class="pedestrian")
+            for annotation in base_annotations
+        ]
+        effective_path = application / "effective_annotations.parquet"
+        write_records(effective_path, effective_annotations, Annotation)
+        write_json(
+            application / "application_manifest.json",
+            {
+                "schema": "correction-application",
+                "schema_version": 1,
+                "revision": "test-revision",
+                "review_complete": review_complete,
+                "source_root": str(case["root"].resolve()),
+                "base_annotations_input_ref": {
+                    "path": str(case["mapped_path"].resolve()),
+                    "sha256": self._sha256(case["mapped_path"]),
+                },
+                "artifacts": {
+                    "effective_annotations.parquet": {
+                        "sha256": self._sha256(effective_path),
+                        "records": len(effective_annotations),
+                    }
+                },
+            },
+        )
+        return application
 
     def _write_prelabel_run(self, case, generated_annotations):
         run_id = "prelabel-test-run"
@@ -387,7 +420,80 @@ class PrelabelSelectionTests(unittest.TestCase):
                 for line in exported_label.read_text(encoding="utf-8").splitlines()
             )
         )
-        
+
+    def test_provisional_pipeline_uses_completed_correction_application(self):
+        case = self.case
+        correction_application = self._write_correction_application(case)
+        output = case["derived"] / "corrected-provisional"
+
+        run = run_provisional_pipeline(
+            case["root"],
+            case["input_artifacts"],
+            case["mapped_path"],
+            case["taxonomy_path"],
+            output,
+            seed=1,
+            train_fraction=1.0,
+            val_fraction=0.0,
+            test_fraction=0.0,
+            copy_images=True,
+            correction_application=correction_application,
+        )
+
+        selection_path = output / "01_selection" / "selection.json"
+        effective = list(
+            read_records(
+                selection_path.parent / "annotations_effective.parquet",
+                Annotation,
+            )
+        )
+        self.assertEqual(effective[0].target_class, "pedestrian")
+        self.assertEqual(
+            run["correction_application_ref"]["revision"],
+            "test-revision",
+        )
+        self.assertNotIn("motorcycle_correction", run["deferred_stages"])
+
+    def test_provisional_pipeline_rejects_incomplete_correction_review(self):
+        case = self.case
+        correction_application = self._write_correction_application(
+            case,
+            review_complete=False,
+        )
+
+        with self.assertRaisesRegex(ValueError, "review is incomplete"):
+            run_provisional_pipeline(
+                case["root"],
+                case["input_artifacts"],
+                case["mapped_path"],
+                case["taxonomy_path"],
+                case["derived"] / "incomplete-correction-provisional",
+                seed=1,
+                train_fraction=1.0,
+                val_fraction=0.0,
+                test_fraction=0.0,
+                correction_application=correction_application,
+            )
+
+    def test_provisional_pipeline_rejects_correction_for_different_base(self):
+        case = self.case
+        correction_application = self._write_correction_application(case)
+        case["mapped_path"].write_bytes(b"changed")
+
+        with self.assertRaisesRegex(ValueError, "does not match mapped annotations"):
+            run_provisional_pipeline(
+                case["root"],
+                case["input_artifacts"],
+                case["mapped_path"],
+                case["taxonomy_path"],
+                case["derived"] / "stale-correction-provisional",
+                seed=1,
+                train_fraction=1.0,
+                val_fraction=0.0,
+                test_fraction=0.0,
+                correction_application=correction_application,
+            )
+
     def test_rejects_generated_box_outside_original_image_dimensions(self):
         generated = self._generated_annotation(bbox=(90.0, 10.0, 120.0, 40.0))
         prelabel_run = self._write_prelabel_run(self.case, [generated])

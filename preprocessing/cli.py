@@ -88,6 +88,11 @@ def main(argv=None):
     provisional.add_argument("--test-fraction", required=True, type=float)
     provisional.add_argument("--duplicate-application", type=Path)
     provisional.add_argument(
+        "--correction-application",
+        type=Path,
+        help="Completed, fully reviewed correction application directory",
+    )
+    provisional.add_argument(
         "--prelabel-run",
         type=Path,
         help="Completed prelabel run directory containing artifacts/",
@@ -296,6 +301,7 @@ def main(argv=None):
                 duplicate_application=args.duplicate_application,
                 copy_images=args.copy_images,
                 prelabel_run=args.prelabel_run,
+                correction_application=args.correction_application,
             )
         elif args.command == "correction-review-export":
             result = export_correction_run(

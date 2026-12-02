@@ -1242,12 +1242,78 @@ def run_provisional_pipeline(
     duplicate_application: Path | None = None,
     copy_images: bool = False,
     prelabel_run: Path | None = None,
+    correction_application: Path | None = None,
 ) -> dict:
     # Run selection, saved random assignments and export in one fresh directory.
     root = Path(root).resolve(strict=True)
     output = Path(output).absolute()
     mapped_annotations = Path(mapped_annotations).resolve(strict=True)
     taxonomy = Path(taxonomy).resolve(strict=True)
+    correction_application_ref = None
+    effective_annotations = mapped_annotations
+
+    if correction_application is not None:
+        correction_application = Path(correction_application)
+        if correction_application.is_symlink():
+            raise ValueError("Correction application directory cannot be a symlink")
+        correction_application = correction_application.resolve(strict=True)
+        if not correction_application.is_dir():
+            raise NotADirectoryError(correction_application)
+
+        application_manifest_path = correction_application / "application_manifest.json"
+        try:
+            application_manifest = json.loads(
+                application_manifest_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid correction application manifest: {exc}") from exc
+
+        if (
+            type(application_manifest) is not dict
+            or application_manifest.get("schema") != "correction-application"
+            or application_manifest.get("schema_version") != 1
+            or type(application_manifest.get("revision")) is not str
+            or application_manifest.get("review_complete") is not True
+        ):
+            raise ValueError("Correction application is invalid or review is incomplete")
+
+        correction_source_root = application_manifest.get("source_root")
+        if (
+            type(correction_source_root) is not str
+            or Path(correction_source_root).resolve(strict=True) != root
+        ):
+            raise ValueError("Correction application belongs to a different source root")
+
+        base_ref = application_manifest.get("base_annotations_input_ref")
+        if (
+            type(base_ref) is not dict
+            or type(base_ref.get("sha256")) is not str
+            or base_ref["sha256"] != _file_digest(mapped_annotations)
+        ):
+            raise ValueError("Correction application does not match mapped annotations")
+
+        application_artifacts = application_manifest.get("artifacts")
+        if type(application_artifacts) is not dict:
+            raise ValueError("Correction application is missing artifact references")
+        artifact_ref = application_artifacts.get("effective_annotations.parquet")
+        if type(artifact_ref) is not dict or type(artifact_ref.get("sha256")) is not str:
+            raise ValueError("Correction application is missing effective annotations")
+
+        effective_annotations = (
+            correction_application / "effective_annotations.parquet"
+        ).resolve(strict=True)
+        if (
+            not effective_annotations.is_relative_to(correction_application)
+            or _file_digest(effective_annotations) != artifact_ref["sha256"]
+        ):
+            raise ValueError("Correction application annotations are missing or changed")
+
+        correction_application_ref = {
+            "path": str(application_manifest_path),
+            "sha256": _file_digest(application_manifest_path),
+            "revision": application_manifest["revision"],
+        }
+
     if prelabel_run is not None:
         prelabel_run = Path(prelabel_run)
         if prelabel_run.is_symlink():
@@ -1264,9 +1330,16 @@ def run_provisional_pipeline(
 
     artifacts = validate_review_artifacts(input_artifacts)
     artifact_paths = [Path(value["path"]).resolve(strict=True) for value in artifacts.values()]
-    protected = [root, mapped_annotations.parent, taxonomy.parent]
+    protected = [
+        root,
+        mapped_annotations.parent,
+        effective_annotations.parent,
+        taxonomy.parent,
+    ]
     if prelabel_run is not None:
         protected.append(prelabel_run)
+    if correction_application is not None:
+        protected.append(correction_application)
     protected.extend(path.parent for path in artifact_paths)
 
     if duplicate_application is not None:
@@ -1287,7 +1360,7 @@ def run_provisional_pipeline(
     selection_path = select_export_images(
         root,
         artifacts,
-        mapped_annotations,
+        effective_annotations,
         taxonomy,
         output / "01_selection",
         duplicate_application=duplicate_application,
@@ -1428,10 +1501,25 @@ def run_provisional_pipeline(
         output / "03_yolo",
         copy_images=copy_images,
     )
+    deferred_stages = ["scene_grouping", "negative_identification"]
+    limitations = [
+        "Random partitions do not establish independence by scene, camera, video or location",
+        "The provisional test partition is not a locked scientific test",
+        "Selection is positive-only; empty or missing labels are not certified negatives",
+    ]
+    if correction_application_ref is None:
+        deferred_stages.append("motorcycle_correction")
+        limitations.append("Motorcycle correction review has not been applied")
+    else:
+        limitations.append(
+            "Completed review does not independently certify all motorcycle-plus-rider boxes"
+        )
+
     metadata = {
         "state": "complete",
         "schema_version": 1,
         "provisional": True,
+        "correction_application_ref": correction_application_ref,
         "selection_ref": {
             "path": str(selection_path),
             "sha256": _file_digest(selection_path),
@@ -1449,17 +1537,8 @@ def run_provisional_pipeline(
             **selection["counts"],
             "assigned": len(saved_assignments),
         },
-        "deferred_stages": [
-            "scene_grouping",
-            "negative_identification",
-            "motorcycle_correction",
-        ],
-        "limitations": [
-            "Random partitions do not establish independence by scene, camera, video or location",
-            "The provisional test partition is not a locked scientific test",
-            "Selection is positive-only; empty or missing labels are not certified negatives",
-            "Motorcycle-plus-rider semantic compliance remains unverified",
-        ],
+        "deferred_stages": deferred_stages,
+        "limitations": limitations,
         "completion_meaning": (
             "Selection, saved assignments and verified export completed successfully."
         ),
