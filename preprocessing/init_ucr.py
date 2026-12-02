@@ -1,4 +1,5 @@
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -20,6 +21,40 @@ DEFAULT_PYTHON = (
     "python-3.11.9-kywavjjrdbq6lvo42rijiatpn5ytkfwo/bin/python3"
 )
 SOURCE = Path(__file__).parent
+RESPONSE = b"LATAM_UCR_INIT_V1 "
+REMOTE_WRAPPER = r"""
+import base64, contextlib, io, json, os, sys, traceback
+prefix = b"LATAM_UCR_INIT_V1 "
+stdout, stderr = io.StringIO(), io.StringIO()
+status = 0
+try:
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        exec(compile(sys.stdin.read(), "<ucr-initializer>", "exec"), globals())
+except SystemExit as error:
+    status = error.code if type(error.code) is int else (0 if error.code is None else 1)
+except BaseException:
+    status = 1
+    traceback.print_exc(file=stderr)
+username = os.environb.get(b"USER")
+if not username or username in b"[REDACTED_USER]":
+    status, internal, out, err = 1, b"", b"", b"remote USER could not be verified"
+else:
+    internal = globals().get("__ucr_internal_response__", b"")
+    if isinstance(internal, str):
+        internal = internal.encode("utf-8")
+    if not isinstance(internal, bytes):
+        status, internal = 1, b""
+    out = stdout.getvalue().encode("utf-8").replace(username, b"[REDACTED_USER]")
+    err = stderr.getvalue().encode("utf-8").replace(username, b"[REDACTED_USER]")
+    if username in out or username in err:
+        status, internal, out = 1, b"", b""
+        err = b"remote literal replacement could not be verified"
+payload = [
+    status, base64.b64encode(internal).decode(),
+    base64.b64encode(out).decode(), base64.b64encode(err).decode(),
+]
+sys.stdout.buffer.write(prefix + json.dumps(payload).encode("ascii") + b"\n")
+"""
 HEX = re.compile(r"[0-9a-f]{64}")
 WHEEL = re.compile(
     r"([A-Za-z0-9_]+)-([A-Za-z0-9.!+_]+)(?:-[A-Za-z0-9_]+)?"
@@ -92,11 +127,28 @@ def download(path, entry):
 
 
 def send_python(interpreter, source):
-    command = shlex.join(["exec", interpreter, "-I", "-S", "-"])
-    return subprocess.run(
-        ["ssh", "-T", HOST, command], input=source, text=True,
-        stdout=subprocess.PIPE, check=True,
-    ).stdout
+    command = shlex.join(["exec", interpreter, "-I", "-S", "-c", REMOTE_WRAPPER])
+    try:
+        result = subprocess.run(
+            ["ssh", "-T", HOST, command], input=source.encode("utf-8"),
+            capture_output=True, check=False,
+        )
+    except OSError:
+        raise JobError("SSH transport failed") from None
+
+    if result.returncode or not result.stdout.startswith(RESPONSE):
+        raise JobError("SSH transport or remote execution failed")
+    try:
+        status, internal, stdout, stderr = json.loads(result.stdout[len(RESPONSE):])
+        if type(status) is not int or status not in {0, 1}:
+            raise ValueError("invalid status")
+        internal = base64.b64decode(internal, validate=True)
+        stdout = base64.b64decode(stdout, validate=True)
+        stderr = base64.b64decode(stderr, validate=True)
+    except (ValueError, TypeError):
+        raise JobError("SSH transport or remote response failed") from None
+
+    return status, internal, stdout, stderr
 
 
 def initialize(args):
@@ -151,11 +203,16 @@ for path in (*[objects / name for name in {sorted(set(hashes.values()))!r}],
     mode = checked_path(path, missing=True)
     if mode is not None and not stat.S_ISREG(mode):
         raise JobError("expected a regular file in bootstrap storage")
-print(json.dumps([str(root), str(assets), str(code), str(objects)]))
+__ucr_internal_response__ = json.dumps(
+    [str(root), str(assets), str(code), str(objects)]
+)
 """
-        root, remote_assets, remote_code, remote_objects = json.loads(
-            send_python(args.python, helper + setup)
-        )
+        status, internal, stdout, stderr = send_python(args.python, helper + setup)
+        sys.stdout.buffer.write(stdout)
+        sys.stderr.buffer.write(stderr)
+        if status:
+            raise JobError("remote staging failed")
+        root, remote_assets, remote_code, remote_objects = json.loads(internal)
         files = Path(scratch) / "files.txt"
         files.write_text("\n".join(sorted(set(hashes.values()))) + "\n", encoding="ascii")
         rsync(f"{cache}/", rsync_path(f"{remote_objects}/"), "upload", files_from=files)
@@ -185,9 +242,22 @@ for name, expected in {hashes!r}.items():
         pending.replace(target)
 sys.argv = [str(bundle), "--python", {args.python!r}, "--shared-root", {root!r},
             "--artifact-root", str(assets), "--min-free-gib", {str(args.min_free_gib)!r}]
-runpy.run_path(str(bundle), run_name="__main__")
+import contextlib
+import io
+config = io.StringIO()
+with contextlib.redirect_stdout(config):
+    try:
+        runpy.run_path(str(bundle), run_name="__main__")
+    except SystemExit as error:
+        if error.code:
+            raise
+__ucr_internal_response__ = json.dumps(json.loads(config.getvalue()), indent=2) + chr(10)
 """
-    print(send_python(args.python, helper + verify), end="")
+    status, internal, stdout, stderr = send_python(args.python, helper + verify)
+    sys.stderr.buffer.write(stderr)
+    if status:
+        raise JobError("remote environment bootstrap failed")
+    sys.stdout.buffer.write(internal)
 
 
 def main(argv=None):

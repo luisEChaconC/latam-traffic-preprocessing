@@ -12,6 +12,7 @@ from ._slurm_helper import (
     checked_path,
     mkdir,
     prepare_environment,
+    redact,
     require_kind,
 )
 
@@ -83,6 +84,11 @@ def main(argv=None):
         "package": str(root / ".ucr-bootstrap"),
         "logs": str(root / ".ucr-bootstrap/logs"),
     })
+    username = os.environb.get(b"USER")
+    if not username or username in b"[REDACTED_USER]":
+        print("UCR bootstrap: remote USER could not be verified", file=sys.stderr)
+        return 1
+
     try:
         if args.shared_root is None:
             require_kind(SCRATCH, directory=True)
@@ -105,11 +111,14 @@ def main(argv=None):
             minimum_python=(3, 11), python_check=CUDA_CHECK,
         )
     except (JobError, OSError, ValueError, csv.Error) as error:
-        sys.stderr.buffer.write(job.stdout + job.stderr)
-        print(f"UCR bootstrap: {error}", file=sys.stderr)
+        diagnostics = redact(job.stdout + job.stderr, username)
+        sys.stderr.write(diagnostics.decode("utf-8", errors="replace"))
+        message = redact(os.fsencode(str(error)), username).decode("utf-8", errors="replace")
+        print(f"UCR bootstrap: {message}", file=sys.stderr)
         return 1
 
-    sys.stderr.buffer.write(job.stderr + job.stdout)
+    diagnostics = redact(job.stderr + job.stdout, username)
+    sys.stderr.write(diagnostics.decode("utf-8", errors="replace"))
     print("Verify access to the GPU inside a Slurm allocation.", file=sys.stderr)
     print("Set the job's requirements path and append its Python arguments to argv.",
           file=sys.stderr)
