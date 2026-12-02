@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -86,8 +87,28 @@ def prepare_training_slurm_job(request_path, package_dir):
         raise ValueError("job.remote_package must be outside the pinned release directory")
 
     environment = job["python_environment"]
-    if not isinstance(environment, dict) or not isinstance(environment.get("venv"), str):
+    environment_fields = {
+        "venv",
+        "wheelhouse",
+        "pip_zipapp",
+        "base_requirements",
+        "requirements",
+    }
+    if (
+        not isinstance(environment, dict)
+        or set(environment) != environment_fields
+        or any(not isinstance(value, str) or not value for value in environment.values())
+    ):
         raise ValueError("Training jobs require the shared CUDA Python environment")
+    artifact_root = PurePosixPath(environment.get("base_requirements", "")).parent
+    if (
+        PurePosixPath(environment.get("wheelhouse", "")) != artifact_root / "wheelhouse"
+        or PurePosixPath(environment.get("pip_zipapp", "")) != artifact_root / "pip.pyz"
+        or PurePosixPath(environment.get("base_requirements", "")).name != "cuda-base.txt"
+    ):
+        raise ValueError(
+            "Training environment paths must match bootstrap_cluster's CUDA profile layout"
+        )
     if not isinstance(job["resources"], dict):
         raise ValueError("job.resources must be an object")
 
@@ -127,9 +148,38 @@ def prepare_training_slurm_job(request_path, package_dir):
     ]
     slurm_request = request_from_dict({**job, "argv": argv})
     package = prepare_slurm_job(slurm_request, Path(package_dir))
+    generic_bootstrap = (
+        "For this project's cluster\n"
+        "jobs, run the manual bootstrap (python -m preprocessing.bootstrap_cluster) first\n"
+        "to verify that the base profile supplies CUDA-enabled PyTorch."
+    )
+    package_readme = package.readme.read_text(encoding="utf-8")
+    if package_readme.count(generic_bootstrap) != 1:
+        raise RuntimeError("The shared Slurm README bootstrap instruction has changed")
+    package_readme = package_readme.replace(
+        generic_bootstrap,
+        "For this package, use the request-specific bootstrap command in the "
+        "Scientific fold training section; it supplies the required --python value "
+        "and the configured shared and artifact roots.",
+        1,
+    )
+    package.readme.write_text(package_readme, encoding="utf-8")
     request_copy = package.directory / "training-request.json"
     request_copy.write_bytes(request_bytes)
     request_sha256 = hashlib.sha256(request_bytes).hexdigest()
+    bootstrap_command = shlex.join(
+        [
+            job["remote_python"],
+            "-m",
+            "preprocessing.bootstrap_cluster",
+            "--python",
+            job["remote_python"],
+            "--shared-root",
+            str(PurePosixPath(environment["venv"]).parent),
+            "--artifact-root",
+            str(artifact_root),
+        ]
+    )
 
     with package.readme.open("a", encoding="utf-8") as stream:
         stream.write(
@@ -149,6 +199,9 @@ def prepare_training_slurm_job(request_path, package_dir):
             "Its hashed requirement files, pip zipapp, and wheelhouse must already be staged "
             "at those cluster paths; the workload profile must pin Ultralytics 8.4.220. "
             "`job.sh prepare` initializes the shared `.venv` from them.\n"
+            "- From the code checkout on the cluster, verify the configured CUDA base before "
+            f"submission with `{bootstrap_command}`. This uses the same `.venv`, "
+            "`cuda-base.txt`, wheelhouse, and pip zipapp paths as the request.\n"
             "- Binary checkpoints remain on cluster storage. The generic collector supports "
             "text artifacts only; declare only supported text outputs for download.\n"
             "- A package always starts a fresh training run. For a recoverable interrupted "
