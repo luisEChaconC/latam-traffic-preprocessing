@@ -741,10 +741,12 @@ def rsync_path(path):
     return f"{HOST}:{path}"
 
 
-def rsync(source, target, operation):
+def rsync(source, target, operation, *, files_from=None):
     options = ["--recursive", "--times", "-s", "--rsh=ssh -T"]
     if operation == "upload":
         options.extend(("--checksum", "--perms"))
+    if files_from is not None:
+        options.append(f"--files-from={files_from}")
     env = {key: value for key, value in os.environ.items() if key != "RSYNC_OLD_ARGS"}
     try:
         result = subprocess.run(

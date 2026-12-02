@@ -1,10 +1,21 @@
 import argparse
 import csv
 import json
+import os
+import pwd
 import sys
 from pathlib import Path
 
-from ._slurm_helper import JobError, RemoteJob, mkdir, prepare_environment
+from ._slurm_helper import (
+    JobError,
+    RemoteJob,
+    checked_path,
+    mkdir,
+    prepare_environment,
+    require_kind,
+)
+
+SCRATCH = Path("/scratch/global")
 
 CUDA_CHECK = """
 import sys
@@ -21,7 +32,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Prepare the shared UCR Python environment from a staged CUDA wheelhouse.",
         epilog=(
-            "Stage cuda-base.txt, wheelhouse/ and pip.pyz in SHARED_ROOT before running. "
+            "The command creates the project directory if needed. "
+            "Stage cuda-base.txt, wheelhouse/ and pip.pyz there before installing. "
             "List the CUDA base and all its transitive distributions as pinned requirements "
             "with SHA-256 hashes. Run from the project checkout with the selected interpreter."
         ),
@@ -30,7 +42,11 @@ def main(argv=None):
         "--python", required=True, type=Path, help="Absolute path to UCR Python 3.11 or newer",
     )
     parser.add_argument(
-        "--shared-root", required=True, type=Path, help="Absolute shared storage path",
+        "--shared-root", type=Path,
+        help="Absolute shared storage path (default: /scratch/global/$USER/latam-traffic)",
+    )
+    parser.add_argument(
+        "--artifact-root", type=Path, help="Absolute directory containing the offline artifacts",
     )
     parser.add_argument(
         "--min-free-gib", type=int, default=10,
@@ -38,20 +54,27 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
-    for option, path in (("--python", args.python), ("--shared-root", args.shared_root)):
+    root = args.shared_root
+    if root is None:
+        username = pwd.getpwuid(os.getuid()).pw_name
+        root = SCRATCH / username / "latam-traffic"
+
+    artifacts = args.artifact_root or root
+    for option, path in (
+        ("--python", args.python), ("--shared-root", root), ("--artifact-root", artifacts),
+    ):
         if not path.is_absolute() or ".." in path.parts:
             parser.error(f"{option} must be an absolute path without parent traversal")
-    if args.shared_root == Path("/"):
+    if root == Path("/"):
         parser.error("--shared-root must name a dedicated project directory")
     if args.min_free_gib < 1:
         parser.error("--min-free-gib must be positive")
 
-    root = args.shared_root
-    base = str(root / "cuda-base.txt")
+    base = str(artifacts / "cuda-base.txt")
     environment = {
         "venv": str(root / ".venv"),
-        "wheelhouse": str(root / "wheelhouse"),
-        "pip_zipapp": str(root / "pip.pyz"),
+        "wheelhouse": str(artifacts / "wheelhouse"),
+        "pip_zipapp": str(artifacts / "pip.pyz"),
         "base_requirements": base,
         "requirements": base,
     }
@@ -61,6 +84,21 @@ def main(argv=None):
         "logs": str(root / ".ucr-bootstrap/logs"),
     })
     try:
+        if args.shared_root is None:
+            require_kind(SCRATCH, directory=True)
+            checked_path(root, missing=True)
+            root.parent.mkdir(mode=0o700, exist_ok=True)
+            root.mkdir(mode=0o700, exist_ok=True)
+        else:
+            mkdir(root)
+
+        missing = [
+            name for name in ("cuda-base.txt", "wheelhouse", "pip.pyz")
+            if checked_path(artifacts / name, missing=True) is None
+        ]
+        if missing:
+            raise JobError(f"place {', '.join(missing)} in {artifacts} and run again")
+
         mkdir(job.control)
         prepare_environment(
             job, minimum_free_bytes=args.min_free_gib * 2**30,
