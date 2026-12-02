@@ -3,7 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .contracts import CanonicalResult, DatasetSpec, Issue, SourceInventory, issue
-from .utils import source_path
+from .utils import open_source_file
 
 
 def inspect_images(root: Path, inventory: SourceInventory) -> SourceInventory:
@@ -28,17 +28,16 @@ def inspect_images(root: Path, inventory: SourceInventory) -> SourceInventory:
             continue
 
         try:
-            path = source_path(base, record.image_path).resolve(strict=True)
+            with open_source_file(base, record.image_path) as stream:
+                with Image.open(stream) as image:
+                    width, height = image.size
 
-            with Image.open(path) as image:
-                width, height = image.size
+                    if image.format == "TIFF":
+                        # Pillow may expose oriented TIFF sizes; use the stored width/height tags.
+                        tags = image.getexif()
+                        width, height = tags[256], tags[257]
 
-                if image.format == "TIFF":
-                    # Pillow may expose oriented TIFF sizes; use the stored width/height tags.
-                    tags = image.getexif()
-                    width, height = tags[256], tags[257]
-
-                image.load()
+                    image.load()
         except (
             OSError,
             ValueError,

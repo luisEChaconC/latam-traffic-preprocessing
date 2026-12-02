@@ -82,6 +82,97 @@ class Annotation:
     target_class: str | None = None
     mapping_action: MappingAction = MappingAction.UNMAPPED
 
+@dataclass(frozen=True)
+class GeneratedAnnotation:
+    # A model-generated label that has passed image-frame geometry validation.
+    annotation_id: str
+    image_id: str
+    dataset_id: str
+    target_class: str
+    bbox_xyxy: tuple[float, float, float, float]
+    confidence: float
+    run_id: str
+    origin: Literal["prelabel"] = "prelabel"
+
+    def __post_init__(self) -> None:
+        for name in (
+            "annotation_id",
+            "image_id",
+            "dataset_id",
+            "target_class",
+            "run_id",
+        ):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if type(self.origin) is not str or self.origin != "prelabel":
+            raise ValueError("Generated annotation origin must be 'prelabel'")
+
+        if (
+            type(self.bbox_xyxy) is not tuple
+            or len(self.bbox_xyxy) != 4
+            or any(type(value) is not float or not math.isfinite(value)
+                   for value in self.bbox_xyxy)
+        ):
+            raise ValueError("Generated annotation box must contain four finite floats")
+
+        x1, y1, x2, y2 = self.bbox_xyxy
+        if not (0 <= x1 < x2 and 0 <= y1 < y2):
+            raise ValueError("Generated annotation box must have positive extent")
+
+        if (
+            type(self.confidence) is not float
+            or not math.isfinite(self.confidence)
+            or not 0 <= self.confidence <= 1
+        ):
+            raise ValueError("confidence must be finite and between zero and one")
+
+
+@dataclass(frozen=True)
+class PrelabelImageOutcome:
+    # The latest processing outcome for one image in a prelabel run.
+    run_id: str
+    image_id: str
+    dataset_id: str
+    status: Literal["pending", "complete", "skipped", "failed"]
+    generated_label_count: int
+    error: str | None = None
+    skip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("run_id", "image_id", "dataset_id"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if type(self.status) is not str or self.status not in (
+            "pending",
+            "complete",
+            "skipped",
+            "failed",
+        ):
+            raise ValueError(f"Unsupported prelabel image status: {self.status!r}")
+
+        if type(self.generated_label_count) is not int or self.generated_label_count < 0:
+            raise ValueError("generated_label_count must be a nonnegative integer")
+
+        for name in ("error", "skip_reason"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not str or not value.strip()):
+                raise ValueError(f"{name} must be nonempty text or None")
+
+        if self.status == "failed":
+            if self.error is None or self.skip_reason is not None:
+                raise ValueError("Failed outcomes require error and cannot have skip_reason")
+        elif self.status == "skipped":
+            if self.skip_reason is None or self.error is not None:
+                raise ValueError("Skipped outcomes require skip_reason and cannot have error")
+        elif self.error is not None or self.skip_reason is not None:
+            raise ValueError("Only failed or skipped outcomes may have a reason")
+
+        if self.status != "complete" and self.generated_label_count != 0:
+            raise ValueError("Only complete outcomes may contain generated labels")
 
 @dataclass(frozen=True)
 class Issue:
@@ -237,6 +328,113 @@ class AnnotationChange:
     rule_id: str | None
     decision_ref: str
 
+@dataclass(frozen=True)
+class CorrectionProposal:
+    proposal_id: str
+    review_id: str
+    image_id: str
+    state: Literal["proposed", "unchanged", "unresolved"]
+    parent_annotation_ids: tuple[str, ...]
+    target_class: str | None
+    bbox_xyxy: tuple[float, float, float, float] | None
+    rule_id: str | None
+    evidence_ref: str
+    policy_ref: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "proposal_id",
+            "review_id",
+            "image_id",
+            "evidence_ref",
+            "policy_ref",
+            "reason",
+        ):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if self.state not in ("proposed", "unchanged", "unresolved"):
+            raise ValueError("Unsupported correction proposal state")
+
+        if len(set(self.parent_annotation_ids)) != len(self.parent_annotation_ids):
+            raise ValueError("Proposal parent annotation IDs must be unique")
+
+        if self.state == "proposed":
+            if len(self.parent_annotation_ids) < 2:
+                raise ValueError("A joint-box proposal requires at least two parent annotations")
+            if type(self.target_class) is not str or not self.target_class.strip():
+                raise ValueError("A proposed correction requires a target class")
+            if self.rule_id is None or not self.rule_id.strip():
+                raise ValueError("A proposed correction requires a policy rule ID")
+            if (
+                type(self.bbox_xyxy) is not tuple
+                or len(self.bbox_xyxy) != 4
+                or any(type(value) not in (int, float) or not math.isfinite(value)
+                       for value in self.bbox_xyxy)
+            ):
+                raise ValueError("A proposed correction requires four finite box coordinates")
+        elif self.target_class is not None or self.bbox_xyxy is not None:
+            raise ValueError("Only proposed corrections may include a replacement box")
+
+@dataclass(frozen=True)
+class CorrectionEvidence:
+    evidence_id: str
+    image_id: str
+    proposal_id: str | None
+    vehicle_annotation_id: str | None
+    person_annotation_id: str | None
+    intersection_over_person_area: float | None
+    normalized_center_distance: float | None
+    person_vehicle_height_ratio: float | None
+    relative_vertical_position: float | None
+    state: Literal[
+        "candidate",
+        "not_candidate",
+        "ambiguous",
+        "unchanged",
+        "unresolved",
+    ]
+
+    def __post_init__(self) -> None:
+        for name in ("evidence_id", "image_id"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if self.proposal_id is not None and not self.proposal_id.strip():
+            raise ValueError("proposal_id must be nonempty when provided")
+
+        metrics = (
+            self.intersection_over_person_area,
+            self.normalized_center_distance,
+            self.person_vehicle_height_ratio,
+            self.relative_vertical_position,
+        )
+
+        if self.state in ("candidate", "not_candidate", "ambiguous"):
+            if (
+                self.vehicle_annotation_id is None
+                or self.person_annotation_id is None
+                or any(type(value) not in (int, float) or not math.isfinite(value)
+                       for value in metrics)
+            ):
+                raise ValueError("Pair evidence requires both annotations and finite metrics")
+
+        if self.state in ("candidate", "ambiguous") and self.proposal_id is None:
+            raise ValueError("Candidate evidence must link to a proposal")
+
+        if self.state == "unchanged":
+            if (self.vehicle_annotation_id is None) == (self.person_annotation_id is None):
+                raise ValueError("Unchanged evidence must identify one unmatched annotation")
+            if any(value is not None for value in metrics):
+                raise ValueError("Unchanged evidence must not contain pair metrics")
+
+        if self.state == "unresolved" and (
+            self.vehicle_annotation_id is None and self.person_annotation_id is None
+        ):
+            raise ValueError("Unresolved evidence must identify at least one annotation")
 
 @dataclass(frozen=True)
 class ImageDecision:
@@ -312,7 +510,59 @@ class ImageAssessment:
     taxonomy_ref: str
     assessment: Literal["verified_negative", "missing_annotation", "unknown", "complete_positive"]
     evidence_ref: str
-    decision_ref: str
+    decision_ref: str | None
+
+    def __post_init__(self) -> None:
+        for name in ("image_id", "base_annotations_ref", "taxonomy_ref", "evidence_ref"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+        if self.assessment not in (
+            "verified_negative",
+            "missing_annotation",
+            "unknown",
+            "complete_positive",
+        ):
+            raise ValueError("Unsupported image assessment")
+        if self.decision_ref is not None and (
+            type(self.decision_ref) is not str or not self.decision_ref.strip()
+        ):
+            raise ValueError("decision_ref must be a nonempty string or null")
+
+
+@dataclass(frozen=True)
+class ImageAssessmentDecision:
+    # A reviewer decision tied to the exact annotation and taxonomy revisions.
+    decision_id: str
+    image_id: str
+    assessment: Literal["verified_negative", "missing_annotation", "unknown", "complete_positive"]
+    actor: str
+    evidence_ref: str
+    base_annotations_ref: str
+    taxonomy_ref: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "decision_id",
+            "image_id",
+            "actor",
+            "evidence_ref",
+            "base_annotations_ref",
+            "taxonomy_ref",
+            "reason",
+        ):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if self.assessment not in (
+            "verified_negative",
+            "missing_annotation",
+            "unknown",
+            "complete_positive",
+        ):
+            raise ValueError("Unsupported image assessment")
 
 
 @dataclass(frozen=True)

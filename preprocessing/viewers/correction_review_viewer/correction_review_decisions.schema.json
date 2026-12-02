@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Correction review decisions",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "schema_version",
+    "base_revision",
+    "viewer_snapshot_id",
+    "session_id",
+    "decisions"
+  ],
+  "properties": {
+    "schema": { "const": "correction-review-decisions" },
+    "schema_version": { "const": 1 },
+    "base_revision": { "type": "string", "minLength": 1 },
+    "viewer_snapshot_id": { "$ref": "#/$defs/sha256" },
+    "session_id": { "type": "string", "minLength": 1 },
+    "decisions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/decision" }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision_id",
+        "review_id",
+        "base_artifact_ref",
+        "outcome",
+        "actor",
+        "payload_ref",
+        "reason"
+      ],
+      "properties": {
+        "decision_id": { "type": "string", "minLength": 1 },
+        "review_id": { "type": "string", "minLength": 1 },
+        "base_artifact_ref": { "type": "string", "minLength": 1 },
+        "outcome": { "enum": ["accept", "reject", "defer", "edit"] },
+        "actor": { "type": "string", "minLength": 1 },
+        "payload_ref": { "type": ["string", "null"] },
+        "reason": { "type": "string" }
+      }
+    }
+  }
+}

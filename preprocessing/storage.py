@@ -14,14 +14,21 @@ import pyarrow.parquet as pq
 from .contracts import (
     Annotation,
     AnnotationObservation,
+    CorrectionEvidence,
+    CorrectionProposal,
     DuplicateCandidate,
     DuplicateDecision,
     ExperimentalPartitionAssignment,
     FormattingChange,
+    GeneratedAnnotation,
+    ImageAssessment,
+    ImageAssessmentDecision,
     ImageDecision,
     ImageRecord,
     Issue,
     MappingAction,
+    PrelabelImageOutcome,
+    ReviewDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
@@ -35,11 +42,18 @@ Record = TypeVar(
     ImageRecord,
     Annotation,
     AnnotationObservation,
+    CorrectionEvidence,
+    CorrectionProposal,
     Issue,
     FormattingChange,
     DuplicateCandidate,
     DuplicateDecision,
+    GeneratedAnnotation,
     ImageDecision,
+    ImageAssessment,
+    ImageAssessmentDecision,
+    PrelabelImageOutcome,
+    ReviewDecision,
     ReviewItem,
     SceneAssignment,
     SceneEmbeddingRow,
@@ -58,8 +72,26 @@ _SPECS = {
         "annotation_id:s image_id:s source_ref:s raw_class_id:s? raw_class_name:s? "
         "bbox_xyxy:box target_class:s? mapping_action:action"
     ),
+    GeneratedAnnotation: (
+        "annotation_id:s image_id:s dataset_id:s target_class:s "
+        "bbox_xyxy:box confidence:f run_id:s origin:prelabel_origin"
+    ),
+    PrelabelImageOutcome: (
+        "run_id:s image_id:s dataset_id:s status:prelabel_status "
+        "generated_label_count:i error:s? skip_reason:s?"
+    ),
     AnnotationObservation: (
         "image_id:s? source_ref:s declared_format:s? parse_state:s label_state:s record_count:i?"
+    ),
+    CorrectionEvidence: (
+        "evidence_id:s image_id:s proposal_id:s? vehicle_annotation_id:s? "
+        "person_annotation_id:s? intersection_over_person_area:f? "
+        "normalized_center_distance:f? person_vehicle_height_ratio:f? "
+        "relative_vertical_position:f? state:s"
+    ),
+    CorrectionProposal: (
+        "proposal_id:s review_id:s image_id:s state:s parent_annotation_ids:strings "
+        "target_class:s? bbox_xyxy:box? rule_id:s? evidence_ref:s policy_ref:s reason:s"
     ),
     Issue: (
         "issue_id:s stage:s code:s severity:s source_ref:s message:s image_id:s? "
@@ -72,18 +104,31 @@ _SPECS = {
         "label_conflict:b reason:s evidence_ref:s"
     ),
     ImageDecision: "image_id:s action:s reason:s decision_ref:s",
+    ImageAssessment: (
+        "image_id:s base_annotations_ref:s taxonomy_ref:s assessment:s "
+        "evidence_ref:s decision_ref:s?"
+    ),
+    ImageAssessmentDecision: (
+        "decision_id:s image_id:s assessment:s actor:s evidence_ref:s "
+        "base_annotations_ref:s taxonomy_ref:s reason:s"
+    ),
     SplitAssignment: "image_id:s split:split",
     ExperimentalPartitionAssignment: (
         "image_id:s image_sha256:s group_id:s partition:s original_split:s? validation_fold:i?"
     ),
     SceneEmbeddingRow: "image_id:s row_index:i image_sha256:s",
     SceneAssignment: "image_id:s scene_id:s? method:s evidence_ref:s review_state:scene_state",
+    ReviewDecision: (
+        "decision_id:s review_id:s base_artifact_ref:s outcome:s actor:s "
+        "payload_ref:s? reason:s"
+    ),
     ReviewItem: (
         "review_id:s kind:s image_ids:strings annotation_ids:strings subject_ref:s "
         "base_artifact_ref:s reason:s"
     ),
 }
 _TYPES = {
+    "f": pa.float64(),
     "s": pa.string(),
     "i": pa.int64(),
     "b": pa.bool_(),
@@ -92,6 +137,8 @@ _TYPES = {
     "scene_state": pa.string(),
     "strings": pa.list_(pa.field("element", pa.string(), nullable=False)),
     "box": pa.list_(pa.field("element", pa.float64(), nullable=False), 4),
+    "prelabel_origin": pa.string(),
+    "prelabel_status": pa.string(),
 }
 _BATCH_SIZE = 1024
 
@@ -122,13 +169,23 @@ def _validate(value, kind, context, *, reading=False):
 
     kind = kind.rstrip("?")
     valid = False
-
     if kind == "s":
         valid = type(value) is str
+    elif kind == "f":
+        valid = type(value) is float and math.isfinite(value)
     elif kind == "scene_state":
         valid = type(value) is str and value in ("proposed", "reviewed", "unresolved")
     elif kind == "split":
         valid = type(value) is str and value in ("train", "val", "test")
+    elif kind == "prelabel_origin":
+        valid = type(value) is str and value == "prelabel"
+    elif kind == "prelabel_status":
+        valid = type(value) is str and value in (
+            "pending",
+            "complete",
+            "skipped",
+            "failed",
+        )
     elif kind == "i":
         valid = type(value) is int and -(2**63) <= value < 2**63
     elif kind == "b":
@@ -252,7 +309,7 @@ def read_records(path: Path, record_type: type[Record]) -> Iterator[Record]:
                 index += 1
 
 
-def _validate_json(value, context="$", active=None):
+def validate_json(value, context="$", active=None):
     if value is None or type(value) in (str, bool, int):
         return
     if type(value) is float and math.isfinite(value):
@@ -273,10 +330,10 @@ def _validate_json(value, context="$", active=None):
                 if type(key) is not str:
                     raise ValueError(f"{context}: JSON keys must be strings")
 
-                _validate_json(item, f"{context}[{key!r}]", active)
+                validate_json(item, f"{context}[{key!r}]", active)
         else:
             for index, item in enumerate(value):
-                _validate_json(item, f"{context}[{index}]", active)
+                validate_json(item, f"{context}[{index}]", active)
     finally:
         active.remove(id(value))
 
@@ -284,7 +341,7 @@ def _validate_json(value, context="$", active=None):
 def write_json(path: Path, value: object) -> None:
     # Write native JSON values as UTF-8 without replacing files.
     with _output(path) as temporary:
-        _validate_json(value)
+        validate_json(value)
 
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(value, stream, ensure_ascii=False, allow_nan=False, indent=2)

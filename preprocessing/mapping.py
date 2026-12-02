@@ -82,13 +82,6 @@ def load_rules(
     if len(datasets_by_id) != len(datasets):
         raise ValueError("Dataset IDs must be unique")
 
-    unknown_datasets = set(configured_datasets) - set(datasets_by_id)
-
-    if unknown_datasets:
-        raise ValueError(
-            f"Mapping references unknown datasets: {sorted(unknown_datasets)}"
-        )
-
     missing_datasets = set(datasets_by_id) - set(configured_datasets)
 
     if missing_datasets:
@@ -97,7 +90,9 @@ def load_rules(
     taxonomy_names = set(taxonomy.values())
     rules: list[ClassRule] = []
 
-    for dataset_id, dataset_data in configured_datasets.items():
+    for dataset_id, spec in datasets_by_id.items():
+        dataset_data = configured_datasets[dataset_id]
+
         if not isinstance(dataset_data, Mapping):
             raise ValueError(f"Dataset {dataset_id!r} must define a mapping")
 
@@ -105,7 +100,6 @@ def load_rules(
         if not isinstance(classes, Mapping):
             raise ValueError(f"Dataset {dataset_id!r} must define a 'classes' mapping")
 
-        spec = datasets_by_id[dataset_id]
         seen_class_ids: set[str] = set()
 
         for class_id, rule_data in classes.items():
@@ -154,16 +148,21 @@ def load_rules(
                 )
 
             target_class = rule_data.get("target_class")
-            reason = rule_data.get("reason")
+            if "reason" in rule_data:
+                reason = rule_data["reason"]
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError(
+                        f"Invalid reason for {dataset_id!r}, class {raw_class_key!r}"
+                    )
+            else:
+                reason = (
+                    f"Configured {action.value} for source class {original_name!r}."
+                )
 
             if target_class is not None and not isinstance(target_class, str):
                 raise ValueError(
                     f"target_class must be a string or null for {dataset_id!r}, "
                     f"class {raw_class_key!r}"
-                )
-            if not isinstance(reason, str) or not reason.strip():
-                raise ValueError(
-                    f"Missing reason for {dataset_id!r}, class {raw_class_key!r}"
                 )
             if action == MappingAction.MAP and target_class not in taxonomy_names:
                 raise ValueError(

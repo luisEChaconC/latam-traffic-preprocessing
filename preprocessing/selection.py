@@ -7,7 +7,15 @@ from collections import Counter
 from dataclasses import fields
 from pathlib import Path
 
-from .contracts import Annotation, DuplicateDecision, ImageDecision, MappingAction
+from .contracts import (
+    Annotation,
+    DuplicateDecision,
+    GeneratedAnnotation,
+    ImageDecision,
+    Issue,
+    MappingAction,
+    PrelabelImageOutcome,
+)
 from .mapping import load_taxonomy
 from .storage import read_records, write_json, write_records
 from .utils import source_path, stable_id
@@ -78,6 +86,84 @@ def _annotations(rows):
 
     return result
 
+def _read_prelabel_review(run_directory):
+    run_directory = Path(run_directory)
+
+    if run_directory.is_symlink():
+        raise ValueError("Prelabel run directory cannot be a symlink")
+    run_directory = run_directory.resolve(strict=True)
+    artifact_dir = run_directory / "artifacts"
+
+    if artifact_dir.is_symlink() or not artifact_dir.is_dir():
+        raise ValueError("Prelabel run must contain a non-symlink artifacts directory")
+
+    marker_path = artifact_dir / "complete.json"
+    run_path = artifact_dir / "run.json"
+
+    if not marker_path.is_file() or not run_path.is_file():
+        raise ValueError("Prelabel run is missing its completion marker or run record")
+
+    marker = _read_json(marker_path)
+    run = _read_json(run_path)
+
+    if (
+        type(marker) is not dict
+        or type(run) is not dict
+        or marker.get("schema_version") != 1
+        or run.get("schema_version") != 1
+        or run.get("status") != "complete"
+        or not run.get("run_id")
+        or marker.get("run_id") != run.get("run_id")
+        or marker.get("request_sha256") != run.get("request_sha256")
+        or marker.get("run_sha256") != _digest(run_path)
+    ):
+        raise ValueError("Prelabel run is incomplete or its metadata does not match")
+
+    record_types = {
+        "labels": GeneratedAnnotation,
+        "outcomes": PrelabelImageOutcome,
+        "issues": Issue,
+    }
+    outputs = marker.get("outputs")
+
+    if type(outputs) is not dict or set(outputs) != set(record_types):
+        raise ValueError("Prelabel completion marker has invalid outputs")
+
+    tables = {}
+    resolved_artifact_dir = artifact_dir.resolve(strict=True)
+
+    for name, record_type in record_types.items():
+        reference = outputs[name]
+
+        if (
+            type(reference) is not dict
+            or type(reference.get("path")) is not str
+            or type(reference.get("sha256")) is not str
+            or type(reference.get("record_count")) is not int
+            or reference["record_count"] < 0
+        ):
+            raise ValueError(f"Invalid prelabel output reference: {name}")
+
+        path = (artifact_dir / reference["path"]).resolve(strict=True)
+
+        if not path.is_relative_to(resolved_artifact_dir):
+            raise ValueError(f"Prelabel output path escapes artifacts directory: {name}")
+        if _digest(path) != reference["sha256"]:
+            raise ValueError(f"Prelabel output changed after completion: {name}")
+
+        rows = list(read_records(path, record_type))
+
+        if len(rows) != reference["record_count"]:
+            raise ValueError(f"Prelabel output count mismatch: {name}")
+
+        tables[name] = rows
+
+    return run, tables["labels"], tables["outcomes"], {
+        "run_path": str(run_path),
+        "run_sha256": _digest(run_path),
+        "complete_path": str(marker_path),
+        "complete_sha256": _digest(marker_path),
+    }
 
 def _application(path, artifacts, reviews, labels):
     metadata = _read_json(path)
@@ -229,8 +315,7 @@ def _application(path, artifacts, reviews, labels):
 
     return {row.image_id: row for row in expected_images}
 
-
-def _blockers(image, labels, mapped, observations, findings, taxonomy):
+def _blockers(image, labels, mapped, observations, findings, taxonomy, *, has_generated=False):
     reasons = []
 
     if image.decode_state != "readable" or not valid_dimensions(image.width, image.height):
@@ -239,7 +324,7 @@ def _blockers(image, labels, mapped, observations, findings, taxonomy):
         reasons.append("image_hash_missing_or_invalid")
     if image.association_state != "associated" or not image.annotation_refs:
         reasons.append("annotation_association_unresolved")
-    if not labels:
+    if not labels and not has_generated:
         reasons.append("no_annotations_not_a_verified_negative")
 
     counts = Counter()
@@ -292,11 +377,94 @@ def _blockers(image, labels, mapped, observations, findings, taxonomy):
         elif row.mapping_action != MappingAction.EXCLUDE or row.target_class is not None:
             reasons.append(f"unresolved_mapping:{row.annotation_id}:{row.mapping_action}")
 
-    if not positives:
+    if not positives and not has_generated:
         reasons.append("no_mapped_positive_not_a_verified_negative")
 
     return sorted(set(reasons)), positives
 
+def _prelabel_labels_by_image(run, generated, outcomes, images, original, mapped, taxonomy):
+    run_id = run["run_id"]
+    selected_classes = run.get("selected_classes")
+
+    if type(selected_classes) is not dict:
+        raise ValueError("Prelabel run has invalid selected_classes")
+
+    images_by_id = images
+    outcomes_by_image = {}
+    labels_by_image = {}
+    label_counts = Counter()
+    original_ids = set(original)
+
+    for outcome in outcomes:
+        image = images_by_id.get(outcome.image_id)
+
+        if (
+            outcome.run_id != run_id
+            or image is None
+            or outcome.dataset_id != image.dataset_id
+            or outcome.image_id in outcomes_by_image
+            or outcome.status not in ("complete", "skipped")
+        ):
+            raise ValueError("Prelabel outcomes do not match the current images and run")
+
+        outcomes_by_image[outcome.image_id] = outcome
+
+    existing_classes = {}
+
+    for source_annotation in original.values():
+        mapped_annotation = mapped[source_annotation.annotation_id]
+
+        if mapped_annotation.mapping_action == MappingAction.MAP:
+            existing_classes.setdefault(source_annotation.image_id, set()).add(
+                mapped_annotation.target_class
+            )
+
+    generated_ids = set()
+
+    for annotation in generated:
+        image = images_by_id.get(annotation.image_id)
+        outcome = outcomes_by_image.get(annotation.image_id)
+        classes = selected_classes.get(annotation.dataset_id)
+
+        if (
+            annotation.run_id != run_id
+            or image is None
+            or annotation.dataset_id != image.dataset_id
+            or outcome is None
+            or outcome.status != "complete"
+            or annotation.target_class not in taxonomy.values()
+            or type(classes) is not list
+            or annotation.target_class not in classes
+            or annotation.target_class in existing_classes.get(annotation.image_id, set())
+            or not valid_box(annotation.bbox_xyxy, image.width, image.height)
+        ):
+            raise ValueError(
+                f"Invalid generated annotation for image {annotation.image_id}"
+            )
+
+        if annotation.annotation_id in original_ids or annotation.annotation_id in generated_ids:
+            raise ValueError(f"Duplicate prelabel annotation ID: {annotation.annotation_id}")
+
+        generated_ids.add(annotation.annotation_id)
+        labels_by_image.setdefault(annotation.image_id, []).append(
+            Annotation(
+                annotation_id=annotation.annotation_id,
+                image_id=annotation.image_id,
+                source_ref=f"prelabel:{annotation.run_id}:{annotation.annotation_id}",
+                raw_class_id=None,
+                raw_class_name=annotation.target_class,
+                bbox_xyxy=annotation.bbox_xyxy,
+                target_class=annotation.target_class,
+                mapping_action=MappingAction.MAP,
+            )
+        )
+        label_counts[annotation.image_id] += 1
+
+    for image_id, outcome in outcomes_by_image.items():
+        if outcome.generated_label_count != label_counts[image_id]:
+            raise ValueError(f"Prelabel outcome label count mismatch: {image_id}")
+
+    return labels_by_image
 
 def select_export_images(
     root: Path,
@@ -306,6 +474,7 @@ def select_export_images(
     output_dir: Path,
     *,
     duplicate_application: Path | None = None,
+    prelabel_run: Path | None = None,
 ) -> Path:
     # Select a provisional positive corpus from explicit immutable inventory evidence.
     root = Path(root).resolve(strict=True)
@@ -341,8 +510,50 @@ def select_export_images(
         not _same_annotation(row, mapped[key], mapped=True) for key, row in original.items()
     ):
         raise ValueError("Mapped annotations must preserve every original identity, source and box")
+    
+    prelabel_ref = None
+    generated_by_image = {}
+    prelabel_run_path = None
 
+    if prelabel_run is not None:
+        prelabel_run_path = Path(prelabel_run).resolve(strict=True)
+        prelabel_record, generated, outcomes, prelabel_ref = _read_prelabel_review(
+            prelabel_run_path
+        )
+
+        prelabel_inputs = prelabel_record.get("inputs")
+        if type(prelabel_inputs) is not dict:
+            raise ValueError("Prelabel run has invalid input references")
+
+        for name in ("images", "annotations"):
+            prelabel_input = prelabel_inputs.get(name)
+            current_input = artifacts.get(name)
+            if (
+                type(prelabel_input) is not dict
+                or type(current_input) is not dict
+                or prelabel_input.get("sha256") != current_input.get("sha256")
+            ):
+                raise ValueError(f"Prelabel run uses a different {name} revision")
+
+        taxonomy_input = prelabel_inputs.get("taxonomy")
+        if (
+            type(taxonomy_input) is not dict
+            or taxonomy_input.get("sha256") != taxonomy_digest
+        ):
+            raise ValueError("Prelabel run uses a different taxonomy")
+
+        generated_by_image = _prelabel_labels_by_image(
+            prelabel_record,
+            generated,
+            outcomes,
+            images,
+            original,
+            mapped,
+            targets,
+        )
     protected = [root, mapped_path.parent, taxonomy_path.parent]
+    if prelabel_run_path is not None:
+        protected.append(prelabel_run_path)
     protected.extend(Path(ref["path"]).parent for ref in artifacts.values())
     applied = {}
     application_ref = None
@@ -386,13 +597,21 @@ def select_export_images(
         mapped_digest,
         taxonomy_digest,
         application_ref["sha256"] if application_ref else "",
+        prelabel_ref["complete_sha256"] if prelabel_ref else "",
     )
     decisions, effective, evidence = [], [], []
 
     for key, image in sorted(images.items()):
         intermediate = applied.get(key)
+        generated_for_image = generated_by_image.get(key, [])
         reasons, positives = _blockers(
-            image, labels[key], mapped, observations[key], findings[key], targets
+            image, 
+            labels[key], 
+            mapped, 
+            observations[key], 
+            findings[key], 
+            targets,
+            has_generated=bool(generated_for_image),
         )
 
         if intermediate and intermediate.action == "exclude":
@@ -409,7 +628,12 @@ def select_export_images(
             action = "hold" if reasons else "retain"
 
         if action == "retain":
-            effective.extend(sorted(positives, key=lambda row: row.annotation_id))
+            effective.extend(
+                sorted(
+                    [*positives, *generated_for_image],
+                    key=lambda row: row.annotation_id,
+                )
+            )
             reasons = ["provisional_positive_technically_eligible_semantics_unverified"]
 
         decision_ref = stable_id(selection_id, key)
@@ -421,7 +645,12 @@ def select_export_images(
                 "reasons": reasons,
                 "duplicate_decision_ref": intermediate.decision_ref if intermediate else None,
                 "annotation_ids": sorted(row.annotation_id for row in labels[key]),
-                "export_annotation_ids": sorted(row.annotation_id for row in positives)
+                "prelabel_annotation_ids": sorted(
+                    row.annotation_id for row in generated_for_image
+                ),
+                "export_annotation_ids": sorted(
+                    row.annotation_id for row in [*positives, *generated_for_image]
+                )
                 if action == "retain"
                 else [],
                 "issue_ids": [row.issue_id for _, row in findings[key]],
@@ -463,6 +692,7 @@ def select_export_images(
         "mapped_annotations_ref": {"path": str(mapped_path), "sha256": mapped_digest},
         "taxonomy_ref": {"path": str(taxonomy_path), "sha256": taxonomy_digest},
         "duplicate_application_ref": application_ref,
+        "prelabel_review_ref": prelabel_ref,
         "outputs": outputs,
         "counts": {
             action: sum(row.action == action for row in decisions)
