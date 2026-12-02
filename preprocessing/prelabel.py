@@ -356,7 +356,7 @@ def predict_batch(
 
         path = source_path(root, image.image_path)
         if _digest(path) != image.image_hash.lower():
-            raise ValueError(f"Image changed after inventory: {image.image_id}")
+            raise ValueError(f"Image changed after source discovery: {image.image_id}")
         image_paths.append(str(path))
 
     if _model_names(getattr(model, "names", None)) != plan.model_names:

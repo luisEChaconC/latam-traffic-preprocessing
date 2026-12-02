@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 from .contracts import DatasetSpec, FileInventory, ImageRecord, SourceInventory, issue
 from .utils import relative_path, stable_id
 
-_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 _ANNOTATION_EXTENSIONS = {".txt", ".json", ".xml"}
 _SPLITS = {
     "train": "train",
@@ -18,8 +18,16 @@ _SPLITS = {
 }
 
 
-def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInventory:
-    # Build image identities, original splits and YOLO associations
+def build_manifest(
+    spec: DatasetSpec,
+    inventory: FileInventory,
+    *,
+    associate_annotations: bool = True,
+) -> SourceInventory:
+    # Build image identities, original splits and optional YOLO associations
+    if type(associate_annotations) is not bool:
+        raise ValueError("associate_annotations must be Boolean")
+
     dataset = PurePosixPath(relative_path(spec.root))
     images_dir = dataset / relative_path(spec.images_dir)
     labels_dir = dataset / relative_path(spec.labels_dir)
@@ -49,7 +57,7 @@ def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInvento
         is_image = (
             record.kind == "file"
             and path.is_relative_to(images_dir)
-            and path.suffix.lower() in _IMAGE_EXTENSIONS
+            and path.suffix.lower() in IMAGE_EXTENSIONS
         )
         is_label = (
             record.kind == "file"
@@ -59,12 +67,13 @@ def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInvento
         kind = "image" if is_image else "annotation" if is_label else "metadata"
         result.files.append(replace(record, kind=kind))
 
-        if is_label:
+        if associate_annotations and is_label:
             label_paths[record.path] = path
         if not is_image:
             continue
 
-        image_paths[record.path] = path
+        if associate_annotations:
+            image_paths[record.path] = path
         image_id = stable_id(spec.dataset_id, record.path)
         splits = {
             _SPLITS[part.casefold()]
@@ -90,7 +99,7 @@ def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInvento
                 image_path=record.path,
                 original_split=next(iter(splits)) if len(splits) == 1 else None,
                 annotation_refs=(),
-                association_state="missing",
+                association_state="missing" if associate_annotations else "not_checked",
                 width=None,
                 height=None,
                 decode_state="not_checked",
@@ -98,7 +107,8 @@ def build_manifest(spec: DatasetSpec, inventory: FileInventory) -> SourceInvento
             )
         )
 
-    _associate(result, spec, image_paths, label_paths, images_dir, labels_dir)
+    if associate_annotations:
+        _associate(result, spec, image_paths, label_paths, images_dir, labels_dir)
     result.issues.sort(key=lambda finding: (finding.source_ref, finding.code, finding.issue_id))
 
     return result

@@ -19,8 +19,6 @@ from .slurm import (
 
 _INPUT_NAMES = (
     "sources",
-    "images",
-    "annotations",
     "taxonomy",
     "mapping_rules",
     "model_mapping",
@@ -266,10 +264,6 @@ def prepare_prelabel_slurm_job(request, package_dir: Path):
         remote_root,
         "--sources",
         remote_inputs["sources"],
-        "--images",
-        remote_inputs["images"],
-        "--annotations",
-        remote_inputs["annotations"],
         "--taxonomy",
         remote_inputs["taxonomy"],
         "--mapping-rules",
@@ -433,6 +427,11 @@ input, including the checkpoint, and the completion marker is
 downloads logs only;
 prelabel Parquet outputs remain on cluster storage for review and downstream
 use.
+
+This is an independent first-stage run over the declared raw image directories.
+It scans and checks the images itself; no inventory image table, annotation
+table, or earlier preprocessing run is required. Its output stays in this
+separate run directory and can be supplied to later project processing.
 
 The prepare stage verifies the initialized base profile, pip zipapp and base
 wheels against the local references. It then builds a job-specific wheelhouse

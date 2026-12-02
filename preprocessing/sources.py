@@ -4,7 +4,8 @@ import stat
 from pathlib import Path
 
 from .contracts import DatasetSpec, FileInventory, SourceFile, issue
-from .utils import source_path
+from .manifest import IMAGE_EXTENSIONS
+from .utils import relative_path, source_path
 
 
 def _signature(value: os.stat_result) -> tuple[int, int, int, int]:
@@ -56,11 +57,68 @@ def freeze_sources(
     return result
 
 
+def freeze_images(root: Path, spec: DatasetSpec) -> FileInventory:
+    base = root.resolve(strict=True)
+    if not base.is_dir():
+        raise NotADirectoryError(base)
+
+    dataset = source_path(base, spec.root)
+    if not dataset.is_dir():
+        raise NotADirectoryError(dataset)
+
+    images_dir = Path(relative_path(spec.images_dir))
+    current = dataset
+    for part in images_dir.parts:
+        if part == ".":
+            continue
+
+        current /= part
+        if not stat.S_ISDIR(current.lstat().st_mode):
+            raise NotADirectoryError(current)
+
+    result = FileInventory(files=[], issues=[])
+    image_root = Path(relative_path(spec.root)) / images_dir
+
+    for path, blocked in _collect_entries(current, base, None, source_root=dataset):
+        relative = path.relative_to(base)
+        inside_images = relative.is_relative_to(image_root)
+        if inside_images and blocked == "symbolic_directory":
+            raise ValueError(f"Symlinked image directory is unsupported: {relative}")
+        if not inside_images or relative.suffix.lower() not in IMAGE_EXTENSIONS:
+            continue
+
+        if blocked is not None:
+            raise ValueError(f"Unsupported image source path {relative}: {blocked}")
+
+        ref = relative.as_posix()
+        digest, size, failures = _hash_file(dataset, path)
+        result.files.append(
+            SourceFile(
+                spec.dataset_id,
+                ref,
+                "file",
+                digest,
+                size,
+                "ok" if digest is not None else "unreadable",
+            )
+        )
+        result.issues.extend(
+            issue("prelabel_sources", code, ref, message) for code, message in failures
+        )
+
+    return result
+
+
 def _collect_entries(
-    dataset: Path, base: Path, exclude_path: Path | None
+    directory: Path,
+    base: Path,
+    exclude_path: Path | None,
+    *,
+    source_root: Path | None = None,
 ) -> list[tuple[Path, str | None]]:
     # List lexical entries deterministically without traversing directory links.
     entries: list[tuple[Path, str | None]] = []
+    source_root = source_root or directory
 
     def walk(directory: Path) -> None:
         try:
@@ -78,7 +136,7 @@ def _collect_entries(
                     if stat.S_ISDIR(mode):
                         walk(path)
                     elif stat.S_ISLNK(mode):
-                        target = source_path(dataset, path.relative_to(dataset).as_posix())
+                        target = source_path(source_root, path.relative_to(source_root).as_posix())
 
                         if target.is_dir():
                             entries.append((path, "symbolic_directory"))
@@ -100,7 +158,7 @@ def _collect_entries(
                 f"Cannot inventory directory {directory.relative_to(base)}: {exc}"
             ) from exc
 
-    walk(dataset)
+    walk(directory)
 
     return sorted(entries, key=lambda entry: entry[0].relative_to(base).as_posix())
 

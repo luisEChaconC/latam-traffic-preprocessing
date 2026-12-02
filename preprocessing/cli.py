@@ -55,17 +55,16 @@ def main(argv=None):
     inventory.add_argument("--phash-distance", type=int, default=None)
     inventory.add_argument("--max-candidates", type=int, default=2_000_000)
     prelabel = commands.add_parser(
-        "prelabel", help="Generate prelabels for configured datasets"
+        "prelabel",
+        help="Generate prelabels directly from raw sources before inventory processing",
     )
     prelabel_slurm = commands.add_parser(
         "prelabel-slurm",
-        help="Generate prelabels under the current shared Slurm job output directory",
+        help="Generate prelabels directly from raw sources under the current Slurm job output",
     )
     prelabel_fields = (
         "root",
         "sources",
-        "images",
-        "annotations",
         "taxonomy",
         "mapping-rules",
         "model-mapping",
@@ -296,8 +295,8 @@ def main(argv=None):
             result = run_prelabel(
                 args.root,
                 args.sources,
-                args.images,
-                args.annotations,
+                None,
+                None,
                 args.taxonomy,
                 args.mapping_rules,
                 args.model_mapping,

@@ -51,7 +51,7 @@ from .prelabel import (
 )
 from .reporting import write_reports
 from .selection import select_export_images
-from .sources import freeze_sources
+from .sources import freeze_images, freeze_sources
 from .splits import assign_random_splits
 from .storage import read_records, write_json, write_records
 from .validation import valid_dimensions
@@ -726,8 +726,8 @@ def _verify_prelabel_artifacts(artifact_dir, request_sha256):
 def run_prelabel(
     root: Path,
     sources: Path,
-    images_path: Path,
-    annotations_path: Path,
+    images_path: Path | None,
+    annotations_path: Path | None,
     taxonomy_path: Path,
     mapping_rules_path: Path,
     model_mapping_path: Path,
@@ -758,13 +758,17 @@ def run_prelabel(
 
     input_paths = {
         "sources": Path(sources).resolve(strict=True),
-        "images": Path(images_path).resolve(strict=True),
-        "annotations": Path(annotations_path).resolve(strict=True),
         "taxonomy": Path(taxonomy_path).resolve(strict=True),
         "mapping_rules": Path(mapping_rules_path).resolve(strict=True),
         "model_mapping": Path(model_mapping_path).resolve(strict=True),
         "checkpoint": Path(checkpoint).resolve(strict=True),
     }
+    if (images_path is None) != (annotations_path is None):
+        raise ValueError("images_path and annotations_path must be supplied together")
+    if images_path is not None:
+        input_paths["images"] = Path(images_path).resolve(strict=True)
+        input_paths["annotations"] = Path(annotations_path).resolve(strict=True)
+
     if any(not path.is_file() for path in input_paths.values()):
         raise FileNotFoundError("Every prelabel input must be an existing file")
 
@@ -803,9 +807,23 @@ def run_prelabel(
         input_paths["model_mapping"]
     )
 
-    images = list(read_records(input_paths["images"], ImageRecord))
-    annotation_count = sum(
-        1 for _ in read_records(input_paths["annotations"], Annotation)
+    if images_path is None:
+        images = []
+        for dataset in datasets:
+            discovered = build_manifest(
+                dataset.spec,
+                freeze_images(root, dataset.spec),
+                associate_annotations=False,
+            )
+            inspected = inspect_images(root, discovered)
+            images.extend(inspected.images)
+    else:
+        images = list(read_records(input_paths["images"], ImageRecord))
+
+    annotation_count = (
+        sum(1 for _ in read_records(input_paths["annotations"], Annotation))
+        if annotations_path is not None
+        else None
     )
     dataset_ids = {dataset.spec.dataset_id for dataset in datasets}
     if any(image.dataset_id not in dataset_ids for image in images):
@@ -835,23 +853,33 @@ def run_prelabel(
             )
 
     selected_images = [
-        {"image_id": image.image_id, "dataset_id": dataset_id, "initial_status": "pending"}
+        {
+            "image_id": image.image_id,
+            "dataset_id": dataset_id,
+            "image_path": image.image_path,
+            "image_sha256": image.image_hash,
+            "initial_status": "pending",
+        }
         for dataset_id, plan in sorted(plans.items())
         for image in plan.images
     ]
     if len({row["image_id"] for row in selected_images}) != len(selected_images):
         raise ValueError("Selected prelabel images must have unique IDs")
 
+    run_options = {
+        "root": str(root),
+        "device": device,
+        "inference": asdict(settings),
+        "limit_per_dataset": limit_per_dataset,
+        "source_image_count": len(images),
+    }
+    if annotation_count is not None:
+        run_options["annotation_count"] = annotation_count
+
     request_data = {
         "schema_version": 1,
         "inputs": input_refs,
-        "options": {
-            "root": str(root),
-            "device": device,
-            "inference": asdict(settings),
-            "limit_per_dataset": limit_per_dataset,
-            "annotation_count": annotation_count,
-        },
+        "options": run_options,
         "model": {
             "architecture": "YOLO26s",
             "classes": [
