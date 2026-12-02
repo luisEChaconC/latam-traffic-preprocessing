@@ -459,6 +459,32 @@ class SplitAssignment:
 
 
 @dataclass(frozen=True)
+class DatasetPartitionAssignment:
+    image_id: str
+    dataset_id: str
+    image_sha256: str
+    partition: Literal["Development", "Test-LATAM", "Test-non-LATAM"]
+    original_split: str | None
+
+    def __post_init__(self) -> None:
+        for name in ("image_id", "dataset_id"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+
+        if (
+            type(self.image_sha256) is not str
+            or len(self.image_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in self.image_sha256)
+        ):
+            raise ValueError("image_sha256 must be a lowercase SHA-256 digest")
+        if self.partition not in ("Development", "Test-LATAM", "Test-non-LATAM"):
+            raise ValueError("Unknown dataset-level partition")
+        if self.original_split is not None and type(self.original_split) is not str:
+            raise ValueError("original_split must be text or null")
+
+
+@dataclass(frozen=True)
 class ExperimentalPartitionAssignment:
     image_id: str
     image_sha256: str
