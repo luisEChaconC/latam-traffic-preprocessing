@@ -11,7 +11,9 @@ def _signature(value: os.stat_result) -> tuple[int, int, int, int]:
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
 
 
-def freeze_sources(root: Path, spec: DatasetSpec) -> FileInventory:
+def freeze_sources(
+    root: Path, spec: DatasetSpec, *, exclude_path: Path | None = None
+) -> FileInventory:
     # List and hash dataset files without decoding or constructing image records.
     base = root.resolve(strict=True)
     if not base.is_dir():
@@ -23,7 +25,7 @@ def freeze_sources(root: Path, spec: DatasetSpec) -> FileInventory:
 
     result = FileInventory(files=[], issues=[])
 
-    for path, blocked in _collect_entries(dataset, base):
+    for path, blocked in _collect_entries(dataset, base, exclude_path):
         ref = path.relative_to(base).as_posix()
         digest, size = None, None
         failures = (
@@ -54,7 +56,9 @@ def freeze_sources(root: Path, spec: DatasetSpec) -> FileInventory:
     return result
 
 
-def _collect_entries(dataset: Path, base: Path) -> list[tuple[Path, str | None]]:
+def _collect_entries(
+    dataset: Path, base: Path, exclude_path: Path | None
+) -> list[tuple[Path, str | None]]:
     # List lexical entries deterministically without traversing directory links.
     entries: list[tuple[Path, str | None]] = []
 
@@ -65,6 +69,9 @@ def _collect_entries(dataset: Path, base: Path) -> list[tuple[Path, str | None]]
 
             for entry in children:
                 path = Path(entry.path)
+
+                if path == exclude_path:
+                    continue
 
                 try:
                     mode = entry.stat(follow_symlinks=False).st_mode

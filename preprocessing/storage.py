@@ -309,7 +309,7 @@ def read_records(path: Path, record_type: type[Record]) -> Iterator[Record]:
                 index += 1
 
 
-def _validate_json(value, context="$", active=None):
+def validate_json(value, context="$", active=None):
     if value is None or type(value) in (str, bool, int):
         return
     if type(value) is float and math.isfinite(value):
@@ -330,10 +330,10 @@ def _validate_json(value, context="$", active=None):
                 if type(key) is not str:
                     raise ValueError(f"{context}: JSON keys must be strings")
 
-                _validate_json(item, f"{context}[{key!r}]", active)
+                validate_json(item, f"{context}[{key!r}]", active)
         else:
             for index, item in enumerate(value):
-                _validate_json(item, f"{context}[{index}]", active)
+                validate_json(item, f"{context}[{index}]", active)
     finally:
         active.remove(id(value))
 
@@ -341,7 +341,7 @@ def _validate_json(value, context="$", active=None):
 def write_json(path: Path, value: object) -> None:
     # Write native JSON values as UTF-8 without replacing files.
     with _output(path) as temporary:
-        _validate_json(value)
+        validate_json(value)
 
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(value, stream, ensure_ascii=False, allow_nan=False, indent=2)

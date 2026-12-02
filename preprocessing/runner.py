@@ -12,7 +12,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from .canonical import read_annotations
-from .configuration import load_datasets
+from .configuration import load_datasets, load_inventory_configs
 from .contracts import (
     Annotation,
     AnnotationObservation,
@@ -134,7 +134,7 @@ def _select(images, limit):
 
 def run_inventory(
     root: Path,
-    config: Path,
+    config: Path | None,
     output: Path,
     *,
     resume: bool = False,
@@ -150,10 +150,12 @@ def run_inventory(
 
     root = root.resolve(strict=True)
     output = output.resolve()
-    datasets = load_datasets(config)
 
     if not root.is_dir() or output.is_relative_to(root):
         raise ValueError("Output must be outside the runtime source tree")
+
+    datasets, configuration = load_inventory_configs(root, config)
+
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError("Image limit must be a positive integer")
     if max_phash_distance is not None and (
@@ -181,6 +183,11 @@ def run_inventory(
     if output.exists() and not resume:
         raise FileExistsError(f"Fresh inventory requires a new output directory: {output}")
 
+    if unconfigured := configuration.get("unconfigured_directories"):
+        logging.getLogger(__name__).warning(
+            "Ignoring %d unconfigured child directories (no sources.yaml)", len(unconfigured)
+        )
+
     if resume:
         request_path = output / "request.json"
 
@@ -194,6 +201,7 @@ def run_inventory(
     else:
         output.mkdir(parents=True)
         request = {
+            "configuration": configuration,
             "datasets": [asdict(dataset) for dataset in datasets],
             "mapping": mapping_info,
             "options": {
@@ -220,7 +228,8 @@ def run_inventory(
         result = {"files": [], "issues": []}
 
         for dataset in datasets:
-            inventory = freeze_sources(root, dataset.spec)
+            control_file = root / dataset.spec.root / "sources.yaml" if config is None else None
+            inventory = freeze_sources(root, dataset.spec, exclude_path=control_file)
             result["files"].extend(inventory.files)
             result["issues"].extend(inventory.issues)
 

@@ -38,7 +38,11 @@ def main(argv=None):
         "inventory", help="Inspect configured sources without modification", epilog=parser.epilog
     )
     inventory.add_argument("--root", required=True, type=Path)
-    inventory.add_argument("--config", required=True, type=Path)
+    inventory.add_argument(
+        "--config",
+        type=Path,
+        help="Central sources YAML (default: discover child sources.yaml files)",
+    )
     inventory.add_argument("--output", required=True, type=Path)
     inventory.add_argument("--resume", action="store_true")
     inventory.add_argument("--taxonomy", type=Path)
