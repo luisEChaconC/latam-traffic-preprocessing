@@ -44,7 +44,7 @@
       ]
     },
     {
-      "dataset_id": "07_detecting_ motorcyclists_in_pedestrian_areas",
+      "dataset_id": "07_detecting_motorcyclists_in_pedestrian_areas",
       "status": "assigned",
       "partition": "Test-LATAM",
       "rationale": "The user selected this Colombia dataset for Test-LATAM. Its pedestrian class is crosswalk-specific, so assignment does not imply general pedestrian label completeness.",
