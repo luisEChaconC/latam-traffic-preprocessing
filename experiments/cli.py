@@ -6,8 +6,9 @@ from .dataset_partitions import create_dataset_partitions
 from .evaluation import run_baseline, verify_run
 from .explainability import explain_cases
 from .inference import capture_predictions
-from .inputs import digest, load_config, validate_inputs
+from .inputs import digest, load_config, read_json, validate_inputs
 from .scientific_evaluation import run_scientific_evaluation
+from .training import run_scientific_training
 
 
 def main(argv=None):
@@ -59,6 +60,16 @@ def main(argv=None):
     evaluate_fold.add_argument("--output", required=True)
     evaluate_fold.add_argument("--device", required=True)
     evaluate_fold.add_argument("--code-ref", help="Source revision for an installed build")
+    train_fold = commands.add_parser(
+        "train-fold", help="Train a model on a Development fold and monitor its validation set"
+    )
+    train_fold.add_argument("--config", required=True)
+    train_fold.add_argument("--release", required=True)
+    train_fold.add_argument("--release-sha256", required=True)
+    train_fold.add_argument("--fold-index", type=int, required=True)
+    train_fold.add_argument("--output", required=True)
+    train_fold.add_argument("--device", required=True)
+    train_fold.add_argument("--resume", action="store_true")
     args = parser.parse_args(argv)
 
     try:
@@ -110,6 +121,20 @@ def main(argv=None):
                     configuration_sha256=digest(args.config),
                     device=args.device,
                     code_ref=args.code_ref,
+                )
+            )
+        elif args.command == "train-fold":
+            print(
+                run_scientific_training(
+                    read_json(args.config),
+                    args.output,
+                    release_path=args.release,
+                    release_sha256=args.release_sha256,
+                    fold_index=args.fold_index,
+                    configuration_path=args.config,
+                    configuration_sha256=digest(args.config),
+                    device=args.device,
+                    resume=args.resume,
                 )
             )
         else:
