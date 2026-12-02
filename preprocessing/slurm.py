@@ -233,8 +233,21 @@ def _configuration(request: SlurmJobRequest, directory: Path) -> dict:
         venv = PurePosixPath(environment["venv"])
         if venv.name != ".venv" or request.argv[0] != str(venv / "bin/python"):
             raise ValueError("argv must start with the absolute shared .venv/bin/python")
-        if any(_overlap(venv.parent, path) for path in (package, logs, *targets)):
-            raise ValueError("use a dedicated shared environment directory outside job staging")
+        protected = [
+            venv, venv.parent / ".venv.lock", venv.parent / ".venv-generations",
+            venv.parent / ".ucr-bootstrap",
+            *(PurePosixPath(environment[name])
+              for name in ("wheelhouse", "pip_zipapp", "base_requirements")),
+        ]
+        for path in (package, logs, *targets):
+            if (
+                any(_overlap(path, asset) for asset in protected)
+                or (
+                    path.is_relative_to(venv.parent)
+                    and path.relative_to(venv.parent).parts[0].startswith(".venv-")
+                )
+            ):
+                raise ValueError("job staging overlaps shared Python environment files")
 
     return {
         "python_environment": environment,
@@ -313,7 +326,8 @@ The base and workload files must list every distribution they need, including
 transitive dependencies, as one exact version with SHA-256 hashes per line.
 Existing distributions satisfy requirements by normalized name regardless of
 version. Use the same base profile for every consumer. For this project's UCR
-jobs, that profile must contain the agreed CUDA-enabled stack. Run a workload
+jobs, run the manual bootstrap (python -m preprocessing.bootstrap_ucr) first
+to verify that the base profile supplies CUDA-enabled PyTorch. Run a workload
 smoke test for binary and application compatibility before submission.
 Adding dependencies stages a complete copy of the active environment. Old
 generations and any interrupted staging directories remain on shared storage.

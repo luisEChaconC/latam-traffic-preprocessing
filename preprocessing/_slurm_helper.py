@@ -326,7 +326,7 @@ def stabilize_entry_points(generation, venv, libraries):
                     csv.writer(stream).writerows(rows)
 
 
-def prepare_environment(job):
+def prepare_environment(job, *, minimum_free_bytes=0, minimum_python=(), python_check=None):
     config = job.config["python_environment"]
     if config is None:
         return
@@ -338,10 +338,19 @@ def prepare_environment(job):
     lock = venv.parent / ".venv.lock"
     with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
-        prepare_locked_environment(job, config, venv)
+        if minimum_free_bytes:
+            with tempfile.TemporaryFile(dir=venv.parent) as probe:
+                probe.write(b"write probe")
+                probe.flush()
+            free = shutil.disk_usage(venv.parent).free
+            if free < minimum_free_bytes:
+                raise JobError(
+                    f"shared storage has {free} free bytes; at least {minimum_free_bytes} required"
+                )
+        prepare_locked_environment(job, config, venv, minimum_python, python_check)
 
 
-def prepare_locked_environment(job, config, venv):
+def prepare_locked_environment(job, config, venv, minimum_python, python_check):
     base, base_digest = environment_profile(Path(config["base_requirements"]))
     profile, profile_digest = environment_profile(Path(config["requirements"]))
     require_kind(Path(config["wheelhouse"]), directory=True)
@@ -355,6 +364,9 @@ def prepare_locked_environment(job, config, venv):
 
     interpreter = job.config["remote_python"]
     requested = run([interpreter, "-I", "-S", "-c", PYTHON_INFO], capture=True)
+    if tuple(requested["abi"][1]) < minimum_python:
+        required = ".".join(map(str, minimum_python))
+        raise JobError(f"selected interpreter must be Python {required} or newer")
     generations = venv.parent / ".venv-generations"
     mkdir(generations)
     current = None
@@ -433,6 +445,8 @@ def prepare_locked_environment(job, config, venv):
             ):
                 raise JobError("prepared .venv failed ABI or distribution validation")
 
+            if python_check:
+                run([str(python), "-I", "-B", "-c", python_check])
             stabilize_entry_points(generation, venv, actual["libraries"])
             provenance["version"] = actual["version"]
             (generation / ".latam-environment.json").write_text(json.dumps(provenance) + "\n")
@@ -443,6 +457,8 @@ def prepare_locked_environment(job, config, venv):
             if not venv.is_symlink() or venv.readlink() != generation:
                 shutil.rmtree(generation)
         current = generation
+    elif python_check:
+        run([str(current / "bin/python"), "-I", "-B", "-c", python_check])
 
     provenance["version"] = actual["version"]
     provenance["generation"] = str(current)
