@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "provisional": true,
+  "scope": "dataset-level",
+  "assignments": [
+    {
+      "dataset_id": "02_brazilian_urban_traffic_dataset_extended",
+      "status": "assigned",
+      "partition": "Development",
+      "rationale": "Confirmed Brazil origin; the user requested confirmed LATAM datasets outside the dedicated LATAM test to remain in Development.",
+      "evidence_refs": [
+        "https://data.mendeley.com/datasets/z7sft43w88/1",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "03_mio_tcd_localization",
+      "status": "assigned",
+      "partition": "Test-non-LATAM",
+      "rationale": "The user explicitly selected MIO-TCD for the non-LATAM test. Its dataset-level origin is the United States and Canada; individual image countries are not identified.",
+      "evidence_refs": [
+        "https://tcd.miovision.com/challenge/dataset.html",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "04_utuav_a",
+      "status": "pending",
+      "partition": null,
+      "rationale": "Geography, source provenance, permissions, and label readiness are not sufficiently confirmed for an experimental assignment.",
+      "evidence_refs": [
+        "https://videodatasets.org/UTUAV/",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "06_vehicle_detection_computer_vision_dataset",
+      "status": "pending",
+      "partition": null,
+      "rationale": "The catalog describes India as probable; probable geography is not treated as confirmed.",
+      "evidence_refs": [
+        "https://universe.roboflow.com/lynkeus03/vehicle-detection-by9xs",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "07_detecting_motorcyclists_in_pedestrian_areas",
+      "status": "assigned",
+      "partition": "Test-LATAM",
+      "rationale": "The user selected this Colombia dataset for Test-LATAM. Its pedestrian class is crosswalk-specific, so assignment does not imply general pedestrian label completeness.",
+      "evidence_refs": [
+        "https://zenodo.org/records/7935299",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "08_top_view_vehicle_detection",
+      "status": "pending",
+      "partition": null,
+      "rationale": "The catalog reports United States origin, but its small local size and limited class coverage leave inclusion in a scientific partition pending review.",
+      "evidence_refs": [
+        "https://www.kaggle.com/datasets/farzadnekouei/top-view-vehicle-detection-image-dataset",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "09_medellin_cctv49",
+      "status": "assigned",
+      "partition": "Development",
+      "rationale": "Confirmed Colombia origin; the user requested confirmed LATAM datasets outside the dedicated LATAM test to remain in Development.",
+      "evidence_refs": [
+        "https://zenodo.org/records/15072407",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "10_vehicle_detection_8_classes",
+      "status": "pending",
+      "partition": null,
+      "rationale": "The catalog describes India as probable; probable geography is not treated as confirmed.",
+      "evidence_refs": [
+        "https://datasetninja.com/vehicle-detection-8-classes",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "11_detecting_vehicles_in_pedestrian_areas",
+      "status": "assigned",
+      "partition": "Development",
+      "rationale": "Confirmed Colombia origin; the user requested confirmed LATAM datasets outside the dedicated LATAM test to remain in Development. The mounted copy has no detected labels, which remains a separate readiness limitation.",
+      "evidence_refs": [
+        "https://zenodo.org/records/12570543",
+        "user-decision:2026-12-01"
+      ]
+    },
+    {
+      "dataset_id": "14_vehicle_detection_image_dataset",
+      "status": "pending",
+      "partition": null,
+      "rationale": "The catalog describes Iran as probable; probable geography is not treated as confirmed.",
+      "evidence_refs": [
+        "https://www.kaggle.com/datasets/pkdarabi/vehicle-detection-image-dataset",
+        "user-decision:2026-12-01"
+      ]
+    }
+  ],
+  "limitations": [
+    "Assignments keep whole datasets together but do not establish scene, camera, video, location, or duplicate independence within a dataset.",
+    "Dataset-level geography does not identify individual image countries for multinational datasets such as MIO-TCD.",
+    "Development cross-validation folds are not produced by this command.",
+    "Test-LATAM and Test-non-LATAM labels in this provisional artifact do not certify locked scientific-test readiness.",
+    "This partition artifact does not validate taxonomy, source permissions, label completeness, verified negatives, scene grouping, or duplicate resolution.",
+    "The mounted dataset 11 folder has no detected labels; its Development membership does not establish annotation readiness.",
+    "Dataset 07 pedestrian annotations are crosswalk-specific and do not establish complete general pedestrian ground truth."
+  ]
+}

@@ -2,6 +2,7 @@ import argparse
 import json
 from subprocess import CalledProcessError
 
+from .dataset_partitions import create_dataset_partitions
 from .evaluation import run_baseline, verify_run
 from .explainability import explain_cases
 from .inference import capture_predictions
@@ -42,6 +43,13 @@ def main(argv=None):
     explain.add_argument("--lime-ridge-alpha", type=float, default=1.0)
     explain.add_argument("--lime-top-features", type=int, default=8)
     explain.add_argument("--lime-association-iou", type=float, default=0.5)
+    partition_datasets = commands.add_parser(
+        "partition-datasets", help="Assign whole datasets to provisional scientific partitions"
+    )
+    partition_datasets.add_argument("--root", required=True)
+    partition_datasets.add_argument("--manifest", required=True)
+    partition_datasets.add_argument("--assignments", required=True)
+    partition_datasets.add_argument("--output", required=True)
     evaluate_fold = commands.add_parser(
         "evaluate-fold", help="Evaluate the pretrained reference on a Development validation fold"
     )
@@ -65,7 +73,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "verify":
+        if args.command == "partition-datasets":
+            print(
+                json.dumps(
+                    create_dataset_partitions(
+                        args.root, args.manifest, args.assignments, args.output
+                    ),
+                    sort_keys=True,
+                )
+            )
+        elif args.command == "verify":
             print(json.dumps(verify_run(args.run), sort_keys=True))
         elif args.command == "explain":
             parameters = None

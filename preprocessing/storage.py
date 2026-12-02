@@ -16,6 +16,7 @@ from .contracts import (
     AnnotationObservation,
     CorrectionEvidence,
     CorrectionProposal,
+    DatasetPartitionAssignment,
     DuplicateCandidate,
     DuplicateDecision,
     ExperimentalPartitionAssignment,
@@ -44,6 +45,7 @@ Record = TypeVar(
     AnnotationObservation,
     CorrectionEvidence,
     CorrectionProposal,
+    DatasetPartitionAssignment,
     Issue,
     FormattingChange,
     DuplicateCandidate,
@@ -113,6 +115,9 @@ _SPECS = {
         "base_annotations_ref:s taxonomy_ref:s reason:s"
     ),
     SplitAssignment: "image_id:s split:split",
+    DatasetPartitionAssignment: (
+        "image_id:s dataset_id:s image_sha256:s partition:s original_split:s?"
+    ),
     ExperimentalPartitionAssignment: (
         "image_id:s image_sha256:s group_id:s partition:s original_split:s? validation_fold:i?"
     ),
