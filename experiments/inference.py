@@ -1,15 +1,161 @@
 import hashlib
 import json
+import re
 from dataclasses import asdict
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from platform import python_version
 from tempfile import NamedTemporaryFile
+
+from preprocessing.slurm import prepare_slurm_job, request_from_dict
 
 from .contracts import Prediction, require_text
 from .inputs import digest, validate_inputs, validate_predictions
 
 PREPROCESSING = "ultralytics-square-letterbox-bgr-v1"
+
+
+def prepare_evaluation_slurm_job(request_path, package_dir):
+    request_bytes = Path(request_path).read_bytes()
+    request = json.loads(request_bytes)
+
+    if not isinstance(request, dict) or set(request) != {"evaluation", "job"}:
+        raise ValueError("Fold package request must contain evaluation and job objects")
+
+    evaluation = request["evaluation"]
+    fields = {"config", "release", "release_sha256", "fold_index", "device"}
+    if not isinstance(evaluation, dict) or set(evaluation) != fields:
+        raise ValueError("Evaluation request has missing or unexpected fields")
+
+    config = _remote_path(evaluation["config"], "evaluation.config")
+    release = _remote_path(evaluation["release"], "evaluation.release")
+    release_sha256 = evaluation["release_sha256"]
+    if not isinstance(release_sha256, str) or not re.fullmatch(
+        r"[0-9a-f]{64}", release_sha256
+    ):
+        raise ValueError("evaluation.release_sha256 must be a lowercase SHA-256 digest")
+    fold_index = evaluation["fold_index"]
+    if type(fold_index) is not int or fold_index < 0:
+        raise ValueError("evaluation.fold_index must be a nonnegative integer")
+    device = evaluation["device"]
+    if not isinstance(device, str) or (
+        device != "cpu" and not re.fullmatch(r"cuda(?::[0-9]+)?", device)
+    ):
+        raise ValueError("evaluation.device must be cpu or an explicit CUDA device")
+
+    job = request["job"]
+    if not isinstance(job, dict):
+        raise ValueError("job must be an object")
+    job_fields = {
+        "working_directory",
+        "remote_package",
+        "log_directory",
+        "job_name",
+        "resources",
+        "remote_python",
+        "python_environment",
+        "uploads",
+        "downloads",
+        "upload_paths",
+        "stage_argv",
+        "collect_argv",
+    }
+    if not set(job) <= job_fields:
+        raise ValueError("job contains unsupported fields")
+    required = {
+        "working_directory",
+        "remote_package",
+        "log_directory",
+        "job_name",
+        "resources",
+        "remote_python",
+        "python_environment",
+    }
+    if not required <= set(job):
+        raise ValueError("Fold Slurm request is missing required job fields")
+    working_directory = _remote_path(job["working_directory"], "job.working_directory")
+    remote_package = _remote_path(job["remote_package"], "job.remote_package")
+    if PurePosixPath(remote_package).is_relative_to(PurePosixPath(working_directory)):
+        raise ValueError("job.remote_package must be outside the code working directory")
+    if PurePosixPath(remote_package).is_relative_to(PurePosixPath(release).parent):
+        raise ValueError("job.remote_package must be outside the pinned release directory")
+
+    environment = job["python_environment"]
+    if not isinstance(environment, dict) or not isinstance(environment.get("venv"), str):
+        raise ValueError("Fold jobs require the shared CUDA Python environment")
+    if not isinstance(job["resources"], dict):
+        raise ValueError("job.resources must be an object")
+
+    resources = job["resources"]
+    gpu_count = resources.get("gpu_count")
+    gpu_type = resources.get("gpu_type")
+    if device == "cpu" and gpu_count is not None:
+        raise ValueError("CPU evaluation must not request a Slurm GPU")
+    if device != "cpu" and (type(gpu_count) is not int or gpu_count < 1 or not gpu_type):
+        raise ValueError("CUDA evaluation requires an explicit typed Slurm GPU allocation")
+    if device.startswith("cuda:") and int(device.partition(":")[2]) >= gpu_count:
+        raise ValueError("evaluation.device selects more CUDA devices than Slurm allocates")
+
+    python = str(PurePosixPath(environment["venv"]) / "bin" / "python")
+    argv = [
+        python,
+        "-m",
+        "experiments.fold_slurm",
+        "run",
+        "--config",
+        config,
+        "--release",
+        release,
+        "--release-sha256",
+        release_sha256,
+        "--fold-index",
+        str(fold_index),
+        "--device",
+        device,
+    ]
+    slurm_request = request_from_dict({**job, "argv": argv})
+    package = prepare_slurm_job(slurm_request, Path(package_dir))
+    request_copy = package.directory / "evaluation-request.json"
+    request_copy.write_bytes(request_bytes)
+    request_sha256 = hashlib.sha256(request_bytes).hexdigest()
+
+    with package.readme.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "\n## Scientific fold evaluation\n\n"
+            f"- Package request: `{request_copy.name}` (SHA-256 `{request_sha256}`)\n"
+            f"- Evaluation configuration: `{config}`\n"
+            f"- Pinned scientific release: `{release}` (SHA-256 `{release_sha256}`)\n"
+            f"- Development fold index: `{fold_index}`\n"
+            f"- Evaluation device: `{device}`\n"
+            "- Evaluation resolves the selected fold from the pinned release and uses only its "
+            "Development validation rows; locked regional tests are not evaluated.\n"
+            "- Results are written under `LATAM_JOB_OUTPUT/evaluation`, keyed by Slurm job ID.\n"
+            "- The offline workload profile must hash-pin Ultralytics 8.4.220 and all required "
+            "wheels. `job.sh prepare` initializes the shared `.venv` from those paths.\n"
+            "- Initialize the shared CUDA environment with `python -m preprocessing.init_cluster` "
+            "using a verified lock and intended cluster paths. It connects through SSH alias "
+            "`cluster`, stores verified assets under `.cluster-bootstrap`, and invokes "
+            "`preprocessing.bootstrap_cluster`. Use its returned `remote_python` and base "
+            "environment paths in the package request. Its `python_environment.requirements` "
+            "points to the CUDA base profile; set that field to a separate, complete, "
+            "hash-locked workload profile with Ultralytics 8.4.220 and its dependencies, "
+            "and verify the profile and wheelhouse paths are staged before packaging.\n"
+            "- The generic collector supports text artifacts only; binary model and dataset "
+            "artifacts remain on cluster storage.\n"
+        )
+
+    return package
+
+
+def _remote_path(value, name):
+    if not isinstance(value, str) or not value or any(char in value for char in "\x00\r\n"):
+        raise ValueError(f"{name} must be an absolute cluster path")
+
+    path = PurePosixPath(value)
+    if value.startswith("//") or not path.is_absolute() or not path.name or ".." in path.parts:
+        raise ValueError(f"{name} must be an absolute cluster path without parent traversal")
+
+    return value
 
 
 def _decode_image(content):
